@@ -19,14 +19,16 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 2. **Double-click `setup.bat`** from the source folder (or the release zip): pick your cloud
    (`1) onedrive-local` recommended — no login prompt at all), it scans your games, syncs once,
    and offers to **launch the app automatically at Windows startup**.
-3. In the app: click **▶ Auto-sync**. Play on any PC — your saves follow you.
-   (The app also runs one sync every time it opens, so a new PC pulls the latest saves immediately.)
+3. In the app: click **🔄 Sync now**, then play — your saves follow you.
+   Auto-sync starts with the app (pull on open + push ~3 s after each change), so a new
+   PC gets the latest saves immediately.
 
-```mermaid
-flowchart LR
-    A["💻 PC #1<br/>game saves"] <-->|"rclone bisync<br/>(2-way sync)"| C["☁️ your cloud<br/>SaveSync/"]
-    B["💻 PC #2 / laptop<br/>game saves"] <-->|"rclone bisync"| C
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="packaging/diagrams/sync-flow-dark.svg">
+  <img src="packaging/diagrams/sync-flow-light.svg"
+       alt="PC #1 and PC #2 game saves sync two-way through the SaveSync folder in your cloud via rclone bisync"
+       width="780">
+</picture>
 
 ## Features
 
