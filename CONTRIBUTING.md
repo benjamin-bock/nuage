@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in Cloud Save Sync!
+Thanks for your interest in Nuage!
 
 ## How to contribute
 

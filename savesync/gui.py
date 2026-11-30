@@ -1,4 +1,4 @@
-"""Tkinter GUI for Cloud Save Sync (Windows / Linux / macOS)."""
+"""Tkinter GUI for Nuage (Windows / Linux / macOS)."""
 from __future__ import annotations
 
 import queue
@@ -146,7 +146,7 @@ class ScanDialog(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Cloud Save Sync")
+        self.title("Nuage")
         self.geometry("960x600")
         self.cfg = core.load_config()
         self.msgq: queue.Queue = queue.Queue()
@@ -269,7 +269,7 @@ class App(tk.Tk):
     # --------------------------------------------------------- actions ----
     def _run_bg(self, fn, done=None):
         if self.worker and self.worker.is_alive():
-            messagebox.showinfo("Cloud Save Sync", "An operation is already running.")
+            messagebox.showinfo("Nuage", "An operation is already running.")
             return
         self.worker = threading.Thread(target=self._bg_wrap, args=(fn, done), daemon=True)
         self.worker.start()
@@ -401,7 +401,7 @@ class App(tk.Tk):
 
     def _tray_tooltip(self) -> str:
         on = bool(self.watcher and self.watcher.is_alive())
-        return "Cloud Save Sync — auto-sync ON" if on else "Cloud Save Sync — auto-sync off"
+        return "Nuage — auto-sync ON" if on else "Nuage — auto-sync off"
 
     def _update_tray_tooltip(self):
         if self.tray is not None:

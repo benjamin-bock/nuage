@@ -14,7 +14,7 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 
 ## 🚀 Quick start for gamers (3 steps, no terminal)
 
-1. **Download** the latest `CloudSaveSync-windows-amd64.exe` from [Releases](https://github.com/benjamin-bock/nuage/releases)
+1. **Download** the latest `Nuage-windows-amd64.exe` from [Releases](https://github.com/benjamin-bock/nuage/releases)
    (Linux/macOS: see [Install](#install)).
 2. **Double-click `setup.bat`** from the source folder (or the release zip): pick your cloud
    (`1) onedrive-local` recommended — no login prompt at all), it scans your games, syncs once,
@@ -56,7 +56,7 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 
 ### Windows (no terminal needed)
 
-1. Download the latest `CloudSaveSync-windows-amd64.exe` from [Releases](https://github.com/benjamin-bock/nuage/releases)
+1. Download the latest `Nuage-windows-amd64.exe` from [Releases](https://github.com/benjamin-bock/nuage/releases)
    (or build it yourself, see [Build](#build)).
 2. Double-click **`setup.bat`** in the source folder once: it connects your cloud (choice `1) onedrive-local`
    recommended — no OAuth), auto-scans your save folders, runs the first sync, asks whether to
@@ -73,7 +73,7 @@ Requirements: Python 3.10+ with Tkinter.
 
 ```bash
 git clone https://github.com/benjamin-bock/nuage.git
-cd cloud-save-sync
+cd nuage
 python scripts/fetch_rclone.py      # download the rclone binary for your platform (vendor/)
 python savesync.py                  # launch the GUI
 # or CLI:
@@ -189,11 +189,11 @@ Config file (JSON):
 
 - **Launch at startup** (all OS): tick **Launch at startup** in **⚙ Settings**, or answer `Y` to the
   prompt at the end of `setup.bat`. Windows: shortcut in the Startup folder ·
-  Linux: `~/.config/autostart/CloudSaveSync.desktop` · macOS: Login Items.
+  Linux: `~/.config/autostart/Nuage.desktop` · macOS: Login Items.
   The GUI opens without a console window and syncs once on start.
 - **Windows background sync**: `powershell -File packaging\Install-Task.ps1` → scheduled task syncing every 15 min + at logon.
-- **Linux**: `packaging/cloud-save-sync.service` (systemd user unit — see the comments in the file) or
-  `packaging/CloudSaveSync.desktop` for autostart.
+- **Linux**: `packaging/nuage.service` (systemd user unit — see the comments in the file) or
+  `packaging/Nuage.desktop` for autostart.
 - **macOS**: Login Items (System Settings → General → Login Items), or tick *Launch at startup* in Settings.
 
 ## Build (standalone binary)
@@ -203,11 +203,11 @@ pip install -r requirements-build.txt   # pyinstaller
 python scripts/fetch_rclone.py --all     # all platforms, or just the current one
 
 # Windows
-pyinstaller --onefile --windowed --name CloudSaveSync savesync.py --icon packaging/icons/app.ico --add-data "vendor/windows-amd64/rclone.exe;vendor/windows-amd64" --add-data "packaging/icons;icons"
+pyinstaller --onefile --windowed --name Nuage savesync.py --icon packaging/icons/app.ico --add-data "vendor/windows-amd64/rclone.exe;vendor/windows-amd64" --add-data "packaging/icons;icons"
 # Linux
-pyinstaller --onefile --windowed --name CloudSaveSync savesync.py --add-data "vendor/linux-amd64/rclone;vendor/linux-amd64" --add-data "packaging/icons:icons"
+pyinstaller --onefile --windowed --name Nuage savesync.py --add-data "vendor/linux-amd64/rclone;vendor/linux-amd64" --add-data "packaging/icons:icons"
 # macOS (arm64)
-pyinstaller --onefile --windowed --name CloudSaveSync savesync.py --add-data "vendor/macos-arm64/rclone;vendor/macos-arm64" --add-data "packaging/icons:icons"
+pyinstaller --onefile --windowed --name Nuage savesync.py --add-data "vendor/macos-arm64/rclone;vendor/macos-arm64" --add-data "packaging/icons:icons"
 ```
 
 The binary embeds rclone (extracted at launch) plus the app icons (window, tray, executable).
@@ -246,7 +246,7 @@ push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
 ## Project layout
 
 ```
-cloud-save-sync/
+nuage/
 ├── savesync.py              # entry point (GUI by default, --cli for the CLI)
 ├── savesync/
 │   ├── core.py              # engine: config, detection, bisync, watcher

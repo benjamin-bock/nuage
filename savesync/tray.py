@@ -142,7 +142,7 @@ if IS_WIN:
         Callbacks (on_show/on_sync/on_toggle_auto/on_exit) run on the Tk main thread.
         """
         MENU_SHOW, MENU_SYNC, MENU_AUTO, MENU_EXIT = 1, 2, 3, 4
-        _CLASS = "CloudSaveSyncTrayWnd"
+        _CLASS = "NuageTrayWnd"
 
         def __init__(self, tooltip: str, on_show, on_sync, on_toggle_auto, on_exit,
                      is_auto_on, icon_path: str | None = None):
@@ -184,7 +184,7 @@ if IS_WIN:
             if not atom and ctypes.get_last_error() != 1410:  # 1410 = class already exists
                 raise ctypes.WinError()
             self.hwnd = user32.CreateWindowExW(
-                0, self._CLASS, "CloudSaveSyncTray", 0,
+                0, self._CLASS, "NuageTray", 0,
                 0, 0, 0, 0, None, None, hinst, None)
             if not self.hwnd:
                 raise ctypes.WinError()
@@ -272,7 +272,7 @@ if IS_WIN:
 
         def _show_menu(self):
             menu = user32.CreatePopupMenu()
-            user32.AppendMenuW(menu, MF_STRING, self.MENU_SHOW, "Show Cloud Save Sync")
+            user32.AppendMenuW(menu, MF_STRING, self.MENU_SHOW, "Show Nuage")
             user32.AppendMenuW(menu, MF_STRING, self.MENU_SYNC, "Sync now")
             flags = MF_STRING | (MF_CHECKED if self.is_auto_on() else 0)
             user32.AppendMenuW(menu, flags, self.MENU_AUTO, "Auto-sync")

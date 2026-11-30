@@ -1,12 +1,12 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Windows scheduled task "CloudSaveSync": runs a sync every 15 min + at logon.
+    Windows scheduled task "Nuage": runs a sync every 15 min + at logon.
     Uses the packaged exe if present, otherwise the Python script.
 #>
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot | Split-Path -Parent
-$Exe  = Join-Path $Root 'dist\CloudSaveSync\CloudSaveSync.exe'
+$Exe  = Join-Path $Root 'dist\Nuage.exe'
 $Py   = Join-Path $Root 'savesync.py'
 
 if (Test-Path $Exe) {
@@ -23,8 +23,8 @@ $triggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
     -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration (New-TimeSpan -Days 3650)
 $triggerLogon  = New-ScheduledTaskTrigger -AtLogOn
 
-Register-ScheduledTask -TaskName 'CloudSaveSync' -Action $action -Trigger @($triggerRepeat, $triggerLogon) `
+Register-ScheduledTask -TaskName 'Nuage' -Action $action -Trigger @($triggerRepeat, $triggerLogon) `
     -Description 'Sync game saves to the cloud' -Force | Out-Null
 
-Write-Host "Scheduled task 'CloudSaveSync' created: sync every 15 min + at logon."
-Write-Host "Remove it with: Unregister-ScheduledTask -TaskName 'CloudSaveSync' -Confirm:$false"
+Write-Host "Scheduled task 'Nuage' created: sync every 15 min + at logon."
+Write-Host "Remove it with: Unregister-ScheduledTask -TaskName 'Nuage' -Confirm:$false"

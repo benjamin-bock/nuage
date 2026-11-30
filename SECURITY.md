@@ -2,7 +2,7 @@
 
 ## What this app does with your data
 
-Cloud Save Sync only moves **your game save files** between **your own devices** and
+Nuage only moves **your game save files** between **your own devices** and
 **your own cloud account** (OneDrive / Google Drive / Dropbox / iCloud / a local folder).
 Nothing is sent anywhere else; there is no telemetry, no account, no server of ours.
 

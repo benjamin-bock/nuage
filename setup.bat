@@ -2,7 +2,7 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 echo ============================================================
-echo   Cloud Save Sync - automatic setup (Windows)
+echo   Nuage - automatic setup (Windows)
 echo ============================================================
 
 :: --- find Python (py launcher, known install, then PATH) ---
@@ -58,7 +58,7 @@ echo First sync to the cloud...
 %PY% savesync.py --cli sync
 
 echo.
-set /p STARTUP="Launch Cloud Save Sync automatically at Windows startup? [Y/n]: "
+set /p STARTUP="Launch Nuage automatically at Windows startup? [Y/n]: "
 if /i not "%STARTUP%"=="n" %PY% -c "from savesync import core; core.set_autostart(True)"
 
 echo.

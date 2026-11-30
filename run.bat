@@ -1,5 +1,5 @@
 @echo off
-REM Launches Cloud Save Sync. No arguments -> GUI without a console window (pyw/pythonw);
+REM Launches Nuage. No arguments -> GUI without a console window (pyw/pythonw);
 REM with arguments (e.g. run.bat --cli sync) -> CLI in this console.
 if not "%~1"=="" goto :cli
 where pyw >nul 2>nul && (start "" pyw "%~dp0savesync.py" & exit /b 0)

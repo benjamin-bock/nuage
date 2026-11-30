@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cloud Save Sync — entry point.
+"""Nuage — entry point.
 
 No arguments      -> launches the GUI (falls back to CLI if no display).
 `savesync.py gui` -> GUI

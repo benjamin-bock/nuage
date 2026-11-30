@@ -1,4 +1,4 @@
-"""Core of Cloud Save Sync (cross-platform: Windows / Linux / macOS).
+"""Core of Nuage (cross-platform: Windows / Linux / macOS).
 
 Sync engine: rclone bisync (true bidirectional sync, deletions propagated,
 conflicts resolved with the loser kept as *.conflictN).
@@ -724,14 +724,22 @@ def autostart_command() -> list[str]:
     return [_windowless_python(), _app_entrypoint()]
 
 
-def _startup_lnk() -> Path:
+# autostart entry names: "Nuage" today, plus the legacy "CloudSaveSync"
+# entries of older releases (checked and removed so an upgrade never
+# registers two startup entries / launches twice)
+AUTOSTART_NAMES = ("Nuage", "CloudSaveSync")
+
+
+def _startup_lnks() -> list[Path]:
     base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-    return base / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "CloudSaveSync.lnk"
+    folder = base / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    return [folder / f"{n}.lnk" for n in AUTOSTART_NAMES]
 
 
-def _autostart_desktop() -> Path:
+def _autostart_desktops() -> list[Path]:
     base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return base / "autostart" / "CloudSaveSync.desktop"
+    folder = base / "autostart"
+    return [folder / f"{n}.desktop" for n in AUTOSTART_NAMES]
 
 
 def _ps_quote(s: str) -> str:
@@ -741,7 +749,7 @@ def _ps_quote(s: str) -> str:
 def is_autostart_enabled() -> bool:
     s = system()
     if s == "Windows":
-        return _startup_lnk().exists()
+        return any(p.exists() for p in _startup_lnks())
     if s == "Darwin":
         try:
             proc = subprocess.run(
@@ -749,17 +757,20 @@ def is_autostart_enabled() -> bool:
                  'tell application "System Events" to get the name of every login item'],
                 capture_output=True, text=True, timeout=15,
             )
-            return "CloudSaveSync" in (proc.stdout or "")
+            return any(n in (proc.stdout or "") for n in AUTOSTART_NAMES)
         except Exception:
             return False
-    return _autostart_desktop().exists()
+    return any(p.exists() for p in _autostart_desktops())
 
 
 def _set_autostart_windows(enabled: bool, log) -> bool:
-    lnk = _startup_lnk()
+    new, *legacy = _startup_lnks()
+    for p in legacy:  # entries from older releases
+        if p.exists():
+            p.unlink()
     if not enabled:
-        if lnk.exists():
-            lnk.unlink()
+        if new.exists():
+            new.unlink()
             log("Removed from Windows startup (Startup folder).")
         else:
             log("Was not in Windows startup.")
@@ -768,10 +779,10 @@ def _set_autostart_windows(enabled: bool, log) -> bool:
     target, args = cmd[0], " ".join(cmd[1:])
     workdir = (str(Path(sys.executable).parent) if getattr(sys, "frozen", False)
                else str(Path(_app_entrypoint()).parent))
-    lnk.parent.mkdir(parents=True, exist_ok=True)
+    new.parent.mkdir(parents=True, exist_ok=True)
     ps = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$s = $ws.CreateShortcut({_ps_quote(str(lnk))}); "
+        f"$s = $ws.CreateShortcut({_ps_quote(str(new))}); "
         f"$s.TargetPath = {_ps_quote(target)}; "
         f"$s.Arguments = {_ps_quote(args)}; "
         f"$s.WorkingDirectory = {_ps_quote(workdir)}; "
@@ -781,33 +792,36 @@ def _set_autostart_windows(enabled: bool, log) -> bool:
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
         capture_output=True, text=True,
     )
-    if proc.returncode == 0 and lnk.exists():
-        log(f"Added to Windows startup: {lnk}")
+    if proc.returncode == 0 and new.exists():
+        log(f"Added to Windows startup: {new}")
         return True
     log(f"Could not create the startup shortcut: {(proc.stderr or proc.stdout).strip()}")
     return False
 
 
 def _set_autostart_linux(enabled: bool, log) -> bool:
-    f = _autostart_desktop()
+    new, *legacy = _autostart_desktops()
+    for p in legacy:  # entries from older releases
+        if p.exists():
+            p.unlink()
     if not enabled:
-        if f.exists():
-            f.unlink()
+        if new.exists():
+            new.unlink()
             log("Removed from Linux autostart (~/.config/autostart).")
         else:
             log("Was not in Linux autostart.")
         return True
-    f.parent.mkdir(parents=True, exist_ok=True)
+    new.parent.mkdir(parents=True, exist_ok=True)
     exec_line = " ".join(shlex.quote(c) for c in autostart_command())
-    f.write_text(
+    new.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=Cloud Save Sync\n"
+        "Name=Nuage\n"
         f"Exec={exec_line}\n"
         "Terminal=false\n",
         encoding="utf-8",
     )
-    log(f"Added to Linux autostart: {f}")
+    log(f"Added to Linux autostart: {new}")
     return True
 
 
@@ -817,10 +831,20 @@ def _set_autostart_darwin(enabled: bool, log) -> bool:
         script = ('tell application "System Events" to make login item at end '
                   f'with properties {{path:"{path}", hidden:false}}')
     else:
-        script = 'tell application "System Events" to delete login item "CloudSaveSync"'
+        for name in AUTOSTART_NAMES:  # also removes legacy entries
+            try:
+                subprocess.run(
+                    ["osascript", "-e",
+                     f'tell application "System Events" to delete login item "{name}"'],
+                    capture_output=True, text=True,
+                )
+            except Exception:
+                pass
+        log("Removed from macOS Login Items.")
+        return True
     proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
     if proc.returncode == 0:
-        log("Added to macOS Login Items." if enabled else "Removed from macOS Login Items.")
+        log("Added to macOS Login Items.")
         return True
     log(f"Login Items error: {(proc.stderr or proc.stdout).strip()} "
         "(alternative: System Settings -> General -> Login Items)")
