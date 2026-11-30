@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import tkinter as tk
 import time
@@ -9,6 +10,29 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from . import core
 from . import tray
+
+# user-facing sync periods (minutes); the recommended default matches core.DEFAULTS
+SYNC_PERIODS_MIN = [1, 5, 10, 15, 30, 60, 180]
+RECOMMENDED_PERIOD_MIN = 5
+
+
+def _period_label(minutes: int) -> str:
+    if minutes == 1:
+        base = "1 minute"
+    elif minutes == 60:
+        base = "1 hour"
+    elif minutes == 180:
+        base = "3 hours"
+    else:
+        base = f"{minutes} minutes"
+    if minutes == RECOMMENDED_PERIOD_MIN:
+        base += "  (recommended)"
+    return base
+
+
+def _period_minutes(label: str) -> int:
+    m = re.match(r"\s*(\d+)", label or "")
+    return int(m.group(1)) if m else RECOMMENDED_PERIOD_MIN
 
 
 class SettingsDialog(tk.Toplevel):
@@ -27,8 +51,8 @@ class SettingsDialog(tk.Toplevel):
             ("Engine", "engine", "bisync (sync) or copy (backup)"),
             ("Conflicts", "conflict_resolve", "newer / older / larger / smaller"),
             ("rclone compare", "compare", "e.g. size,modtime"),
-            ("Sync interval (s)", "interval_sec", "watch mode"),
-            ("Watch debounce (s)", "watch_debounce_sec", ""),
+            ("Save-change sync delay (s)", "watch_debounce_sec",
+             "push ~3 s after saves change (e.g. when you stop playing)"),
         ]
         self.vars = {}
         for i, (label, key, hint) in enumerate(rows):
@@ -39,7 +63,23 @@ class SettingsDialog(tk.Toplevel):
                 ttk.Label(self, text=hint, foreground="gray").grid(row=i, column=2, sticky="w", padx=4)
             self.vars[key] = v
 
+        # friendly two-way sync period (stored as interval_sec)
+        i = len(rows)
+        ttk.Label(self, text="Sync every").grid(row=i, column=0, sticky="w", padx=8, pady=4)
+        minutes = max(1, int(self.cfg.get("interval_sec", core.DEFAULTS["interval_sec"])) // 60)
+        values = [_period_label(m) for m in SYNC_PERIODS_MIN]
+        if minutes not in SYNC_PERIODS_MIN:
+            values.insert(0, _period_label(minutes))  # keep a custom value selectable
+        self.period_var = tk.StringVar(value=_period_label(minutes))
+        ttk.Combobox(self, textvariable=self.period_var, state="readonly",
+                     width=40, values=values).grid(row=i, column=1, padx=8, pady=4, sticky="w")
+        ttk.Label(self, text="periodic two-way sync (pull + push)",
+                  foreground="gray").grid(row=i, column=2, sticky="w", padx=4)
+        period_row = i
+
         bools = [
+            ("Start auto-sync when the app launches", "auto_sync_on_start",
+             "runs in the background: watch + periodic sync"),
             ("Sync on startup (pull cloud -> this PC)", "sync_on_start",
              "one sync when the app opens"),
             ("Launch at startup", "autostart",
@@ -49,7 +89,7 @@ class SettingsDialog(tk.Toplevel):
         ]
         self.bvars = {}
         for j, (label, key, hint) in enumerate(bools):
-            i = len(rows) + j
+            i = period_row + 1 + j
             v = tk.BooleanVar(value=bool(self.cfg.get(key, core.DEFAULTS.get(key, False))))
             ttk.Checkbutton(self, text=label, variable=v).grid(
                 row=i, column=0, columnspan=2, sticky="w", padx=8, pady=4)
@@ -58,14 +98,15 @@ class SettingsDialog(tk.Toplevel):
             self.bvars[key] = v
 
         ttk.Button(self, text="Save", command=self._save).grid(
-            row=len(rows) + len(bools), column=0, columnspan=3, pady=10)
+            row=period_row + 1 + len(bools), column=0, columnspan=3, pady=10)
 
     def _save(self):
         for key, v in self.vars.items():
             val = v.get().strip()
-            if key in ("interval_sec", "watch_debounce_sec"):
+            if key == "watch_debounce_sec":
                 val = int(val) if val else core.DEFAULTS[key]
             self.cfg[key] = val
+        self.cfg["interval_sec"] = _period_minutes(self.period_var.get()) * 60
         for key, v in self.bvars.items():
             self.cfg[key] = bool(v.get())
         self.on_save(self.cfg)
@@ -112,8 +153,10 @@ class App(tk.Tk):
         self.watcher: core.Watcher | None = None
         self.worker: threading.Thread | None = None
         self.tray = None
+        self._icon_img = None
 
         self._build_ui()
+        self._set_window_icon()
         self.refresh_tree()
         self._set_status()
         self.after(200, self._drain_queue)
@@ -122,6 +165,19 @@ class App(tk.Tk):
             self._init_tray()
         if self.cfg.get("sync_on_start", True):
             self.after(600, self.do_sync)
+        if self.cfg.get("auto_sync_on_start", True):
+            self.after(1200, self.do_start_watch)
+
+    def _set_window_icon(self):
+        png = core.app_icon("png")
+        if not png:
+            return
+        try:
+            img = tk.PhotoImage(file=png)
+            self.iconphoto(True, img)
+            self._icon_img = img  # keep a reference so Tk keeps the icon
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------- UI ----
     def _build_ui(self):
@@ -176,9 +232,12 @@ class App(tk.Tk):
         r = self.cfg.get("remote", "?")
         rd = self.cfg.get("remote_dir", "")
         n = len([f for f in self.cfg.get("folders", []) if f.get("path")])
+        auto = "auto-sync ON" if (self.watcher and self.watcher.is_alive()) else "auto-sync off"
+        mins = max(1, int(self.cfg.get("interval_sec", 300)) // 60)
         self.status.config(
             text=f"Cloud: {r}:{rd}   |   engine: {self.cfg.get('engine')}   |   "
-                 f"{n} folder(s)   |   config: {core.config_path()}")
+                 f"{n} folder(s)   |   {auto} (every {mins} min)   |   "
+                 f"config: {core.config_path()}")
 
     def log(self, msg: str, tag: str | None = None):
         self.msgq.put((msg, tag))
@@ -311,22 +370,27 @@ class App(tk.Tk):
         self.log("Auto-sync started (watch + periodic sync).")
         self.watcher = core.Watcher(log=self.log)
         self.watcher.start()
+        self._set_status()
+        self._update_tray_tooltip()
 
     def do_stop_watch(self):
         if self.watcher:
             self.watcher.stop()
             self.log("Auto-sync stop requested...")
             self.watcher = None
+        self._set_status()
+        self._update_tray_tooltip()
 
     def _init_tray(self):
         try:
             self.tray = tray.TrayIcon(
-                tooltip="Cloud Save Sync",
+                tooltip=self._tray_tooltip(),
                 on_show=self._restore_from_tray,
                 on_sync=self.do_sync,
                 on_toggle_auto=self._toggle_auto_from_tray,
                 on_exit=self._quit,
                 is_auto_on=lambda: bool(self.watcher and self.watcher.is_alive()),
+                icon_path=core.app_icon("ico"),
             )
             self.tray.create()
             self.tray.start_pump(self)
@@ -334,6 +398,14 @@ class App(tk.Tk):
         except Exception as e:
             self.tray = None
             self.log(f"Tray icon unavailable ({e}); closing the window will quit.", "warn")
+
+    def _tray_tooltip(self) -> str:
+        on = bool(self.watcher and self.watcher.is_alive())
+        return "Cloud Save Sync — auto-sync ON" if on else "Cloud Save Sync — auto-sync off"
+
+    def _update_tray_tooltip(self):
+        if self.tray is not None:
+            self.tray.set_tooltip(self._tray_tooltip())
 
     def _restore_from_tray(self):
         self.deiconify()

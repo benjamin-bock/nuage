@@ -18,14 +18,20 @@ jobs:
           - os: windows-latest
             target: windows-amd64
             add-data: "vendor/windows-amd64/rclone.exe;vendor/windows-amd64"
+            add-icons: "packaging/icons;icons"
+            icon-args: "--icon packaging/icons/app.ico"
             artifact: dist/CloudSaveSync.exe
           - os: ubuntu-latest
             target: linux-amd64
             add-data: "vendor/linux-amd64/rclone:vendor/linux-amd64"
+            add-icons: "packaging/icons:icons"
+            icon-args: ""
             artifact: dist/CloudSaveSync
           - os: macos-latest
             target: macos-arm64
             add-data: "vendor/macos-arm64/rclone:vendor/macos-arm64"
+            add-icons: "packaging/icons:icons"
+            icon-args: "--icon CloudSaveSync.icns"
             artifact: dist/CloudSaveSync
     runs-on: ${{ matrix.os }}
     steps:
@@ -41,8 +47,29 @@ jobs:
       - name: install pyinstaller
         run: pip install pyinstaller
 
+      - name: build macOS icns
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p CloudSaveSync.iconset
+          cp packaging/icons/app-16.png   CloudSaveSync.iconset/icon_16x16.png
+          cp packaging/icons/app-32.png   CloudSaveSync.iconset/icon_16x16@2x.png
+          cp packaging/icons/app-32.png   CloudSaveSync.iconset/icon_32x32.png
+          cp packaging/icons/app-64.png   CloudSaveSync.iconset/icon_32x32@2x.png
+          cp packaging/icons/app-128.png  CloudSaveSync.iconset/icon_128x128.png
+          cp packaging/icons/app-256.png  CloudSaveSync.iconset/icon_128x128@2x.png
+          cp packaging/icons/app-256.png  CloudSaveSync.iconset/icon_256x256.png
+          cp packaging/icons/app-512.png  CloudSaveSync.iconset/icon_256x256@2x.png
+          cp packaging/icons/app-512.png  CloudSaveSync.iconset/icon_512x512.png
+          cp packaging/icons/app-1024.png CloudSaveSync.iconset/icon_512x512@2x.png
+          iconutil -c icns CloudSaveSync.iconset -o CloudSaveSync.icns
+
       - name: build exe
-        run: pyinstaller --onefile --windowed --name CloudSaveSync --add-data "${{ matrix.add-data }}" savesync.py
+        run: >
+          pyinstaller --onefile --windowed --name CloudSaveSync
+          --add-data "${{ matrix.add-data }}"
+          --add-data "${{ matrix.add-icons }}"
+          ${{ matrix.icon-args }}
+          savesync.py
 
       - uses: actions/upload-artifact@v4
         with:

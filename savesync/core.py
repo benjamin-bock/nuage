@@ -35,13 +35,18 @@ DEFAULTS = {
     "engine": "bisync",            # "bisync" (sync) or "copy" (backup)
     "conflict_resolve": "newer",   # newer / older / larger / smaller
     "compare": "size,modtime",     # rclone compare fields
-    "interval_sec": 300,           # periodic sync in watch mode
+    "interval_sec": 300,           # periodic sync in watch mode (5 min, recommended)
     "watch_debounce_sec": 3,       # watch debounce delay
     "sync_on_start": True,         # one sync when the GUI opens (pulls cloud -> this PC)
+    "auto_sync_on_start": True,    # watch mode on as soon as the GUI launches
     "autostart": False,            # launch the app at login (see set_autostart)
     "minimize_to_tray": True,      # close button -> system tray (Windows) instead of quitting
     "folders": [],                 # [{key, path, resynced}]
 }
+
+# Serializes sync operations within this process: two overlapping rclone
+# bisync runs on the same pair would contend on rclone's bisync lock.
+_sync_lock = threading.RLock()
 
 
 # ---------------------------------------------------------------- config ----
@@ -83,6 +88,29 @@ def load_config() -> dict:
 
 def save_config(cfg: dict) -> None:
     config_path().write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- assets ----
+
+def asset_path(*rel: str) -> str | None:
+    """Bundled asset (e.g. icons/app.ico): PyInstaller bundle first, then the repo."""
+    p = Path(*rel)
+    bases = []
+    meipass = getattr(sys, "_MEIPASS", None)  # PyInstaller onefile extraction dir
+    if meipass:
+        bases.append(Path(meipass))
+    bases.append(Path(__file__).resolve().parent.parent)  # project root
+    for base in bases:
+        cand = base / p
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def app_icon(kind: str = "ico") -> str | None:
+    """Path of the bundled app icon ('ico' = tray/exe icon, 'png' = window icon)."""
+    name = "app.ico" if kind == "ico" else "app-256.png"
+    return asset_path("icons", name) or asset_path("packaging", "icons", name)
 
 
 # ---------------------------------------------------------------- rclone ----
@@ -225,6 +253,12 @@ def _bisync(cfg: dict, local: str, remote: str, resync: bool = False,
 
 
 def sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict:
+    """Sync one watched folder. Serialized: never runs concurrently with another sync."""
+    with _sync_lock:
+        return _sync_one(cfg, folder, dry_run=dry_run, log=log)
+
+
+def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict:
     local = folder["path"]
     key = folder["key"]
     remote = remote_spec(cfg, key)
@@ -333,6 +367,12 @@ def clean_config(cfg: dict | None = None, log=print) -> dict:
 
 
 def sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list[dict]:
+    """Sync every watched folder. Serialized: never runs concurrently with another sync."""
+    with _sync_lock:
+        return _sync_all(cfg, dry_run=dry_run, log=log)
+
+
+def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list[dict]:
     cfg = cfg or load_config()
     folders = [f for f in cfg.get("folders", []) if f.get("path")]
     if not folders:
