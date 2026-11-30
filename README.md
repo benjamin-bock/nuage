@@ -139,11 +139,14 @@ On Windows you can also install the scheduled task (below) on both machines.
 
 | OS | Scanned roots |
 |---|---|
-| Windows | `%APPDATA%`, `%LOCALAPPDATA%`, **`%LOCALAPPDATA%\..\LocalLow`** (Unity games: `LocalLow\<Studio>\<Game>\user1.dat`, e.g. Hollow Knight Silksong — `.dat`/`.bin` accepted), `Saved Games`, `Documents\Saved Games`, `Documents\My Games`, `Packages\<Publisher>\<Game>` (Microsoft Store games) |
-| Linux | `~/.config`, `~/.local/share`, `~/.var/app` (Flatpak), Steam/Proton: `compatdata/<appid>/pfx/drive_c/users/<user>/{AppData\Roaming,AppData\Local,AppData\LocalLow,Documents,Saved Games}` |
-| macOS | `~/Library/Application Support`, `~/Library/Containers/<bundle>/Data`, Steam macOS (compatdata) |
+| Windows | `%APPDATA%`, `%LOCALAPPDATA%`, **`%LOCALAPPDATA%\..\LocalLow`** (Unity games: `LocalLow\<Studio>\<Game>\user1.dat`, e.g. Hollow Knight Silksong — `.dat`/`.bin` accepted), `Saved Games`, `Documents\Saved Games`, `Documents\My Games`, `%PUBLIC%\Documents` (incl. **Steam-emulator saves** `%PUBLIC%\Documents\Steam\<emu>\<appid>`, e.g. CODEX), `Packages\<Publisher>\<Game>` (Microsoft Store games), Steam libraries: `Steam\steamapps\common\<Game>` (games that keep saves **inside the install folder**, e.g. Yakuza/RGG `<Game>\data\save`) |
+| Linux | `~/.config`, `~/.local/share`, `~/.var/app` (Flatpak), Steam/Proton: `compatdata/<appid>/pfx/drive_c/users/<user>/{AppData\Roaming,AppData\Local,AppData\LocalLow,Documents,Saved Games}`, Steam libraries: `steamapps/common/<Game>` (in-install saves, e.g. `<Game>/data/save`) |
+| macOS | `~/Library/Application Support`, `~/Library/Containers/<bundle>/Data`, Steam macOS (compatdata + `steamapps/common/<Game>` in-install saves) |
 
 Heuristic: a folder is suggested if it contains `.sav`/`.save`/… files or its name contains "save".
+Inside game-install folders, only subfolders actually **named** like a save folder (`save`, `saves`,
+`SaveGames`, `SaveData`…, up to 2 levels deep) are suggested — game assets are never touched.
+Steam libraries are discovered from the registry + `libraryfolders.vdf` (extra drives included).
 Known false positives (rclone cache, crash reports, launchers, editors, "unsaved-meetings"…) are excluded
 automatically. For a game in an exotic location, add the folder manually (➕ Add) or list its parent in
 `"extra_roots"` in the config file.

@@ -29,6 +29,13 @@ BLOCK_PATTERNS = (
     "savesync", "telemetry", "cache", "logs", "temp",
 )
 
+# a dir with one of these names inside a game-install folder IS the save folder
+# (e.g. Steam install of Yakuza/RGG games: <Game>/data/save)
+INSTALL_SAVE_DIR_NAMES = {
+    "save", "saves", "savedata", "save_data", "savegames", "savegame",
+    "gamesaves", "gamesave", "savefiles", "save_files", "user_saves",
+}
+
 DEFAULTS = {
     "remote": "onedrive",          # rclone remote (onedrive, gdrive, dropbox...), "onedrive-local", "icloud" or "local:<path>"
     "remote_dir": "SaveSync",      # root folder in the cloud
@@ -452,6 +459,9 @@ def scan_roots(cfg: dict | None = None) -> list[Path]:
         add(home / "Saved Games")
         add(home / "Documents" / "Saved Games")
         add(home / "Documents" / "My Games")
+        # PUBLIC Documents: games & Steam emulators (CODEX...) keep saves there
+        if os.environ.get("PUBLIC"):
+            add(Path(os.environ["PUBLIC"]) / "Documents")
         packages = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages"
         if packages.is_dir():
             # Microsoft Store games: Packages\<Publisher>\<Game>\... -> each <Game> becomes a root
@@ -480,6 +490,92 @@ def scan_roots(cfg: dict | None = None) -> list[Path]:
         for p in cfg.get("extra_roots", []) or []:
             add(Path(p).expanduser())
     return roots
+
+
+def steam_libraries() -> list[Path]:
+    """Steam library folders: main install (registry / default paths) + extra
+    libraries on other drives (libraryfolders.vdf)."""
+    libs: list[Path] = []
+
+    def add_lib(p):
+        p = Path(p)
+        if p.is_dir() and not any(str(p).lower() == str(q).lower() for q in libs):
+            libs.append(p)
+
+    s = system()
+    if s == "Windows":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+                add_lib(winreg.QueryValueEx(k, "SteamPath")[0])
+        except OSError:
+            pass
+        for env in ("ProgramFiles(x86)", "ProgramFiles"):
+            if os.environ.get(env):
+                add_lib(Path(os.environ[env]) / "Steam")
+    elif s == "Darwin":
+        add_lib(Path.home() / "Library" / "Application Support" / "Steam")
+    else:
+        home = Path.home()
+        add_lib(home / ".steam" / "steam")
+        add_lib(_xdg("XDG_DATA_HOME", home / ".local" / "share") / "Steam")
+        add_lib(home / ".var" / "app" / "com.valvesoftware.Steam" / "data" / "Steam")
+    # extra libraries on other drives
+    for lib in list(libs):
+        vdf = lib / "steamapps" / "libraryfolders.vdf"
+        if not vdf.is_file():
+            vdf = lib / "config" / "libraryfolders.vdf"
+        if not vdf.is_file():
+            continue
+        try:
+            text = vdf.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+            add_lib(m.group(1).replace("\\\\", "\\"))
+    return libs
+
+
+def install_roots(cfg: dict | None = None) -> list[Path]:
+    """Game-install folders to scan (Steam libraries): some games keep their
+    saves inside the install folder itself (e.g. <Game>/data/save)."""
+    roots = []
+    for lib in steam_libraries():
+        common = lib / "steamapps" / "common"
+        if common.is_dir() and not any(str(common).lower() == str(r).lower() for r in roots):
+            roots.append(common)
+    return roots
+
+
+def _emu_save_roots() -> list[tuple[Path, Path]]:
+    """Steam-emulator save folders (CODEX / SmartSteamEmu-style installs):
+    %PUBLIC%\\Documents\\Steam\\<emu>\\<appid>\\{remote,local} -> suggest <appid>."""
+    pub = os.environ.get("PUBLIC")
+    if not pub:
+        return []
+    steam_docs = Path(pub) / "Documents" / "Steam"
+    if not steam_docs.is_dir():
+        return []
+    found = []
+    try:
+        emus = [e for e in steam_docs.iterdir() if e.is_dir()]
+    except OSError:
+        return []
+    for emu in emus:
+        try:
+            appids = [a for a in emu.iterdir() if a.is_dir()]
+        except OSError:
+            continue
+        for appid in appids:
+            for sub in ("remote", "local"):
+                d = appid / sub
+                try:
+                    if d.is_dir() and any(p.is_file() for p in d.rglob("*")):
+                        found.append((steam_docs, appid))
+                        break
+                except OSError:
+                    pass
+    return found
 
 
 def _add_steam(roots: list[Path], steam_dir: Path, add) -> None:
@@ -574,6 +670,34 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
             # 3) else the child recursively (saves nested directly under the child)
             elif looks_like_save_dir(c, exts, max_depth=2):
                 found.append((root, c))
+    # game-install folders (Steam libraries): saves live inside the game dir
+    # (e.g. Yakuza/RGG: <Game>/data/save) -> suggest the save folder itself
+    for root in install_roots(cfg):
+        try:
+            games = [d for d in root.iterdir() if d.is_dir()]
+        except OSError:
+            continue
+        for game in games:
+            level = [game]
+            for _depth in range(2):
+                nxt = []
+                for d in level:
+                    try:
+                        subs = list(d.iterdir())
+                    except OSError:
+                        continue
+                    for sd in subs:
+                        if not sd.is_dir():
+                            continue
+                        low = sd.name.lower()
+                        if low in INSTALL_SAVE_DIR_NAMES:
+                            if any(p.is_file() for p in sd.rglob("*")):
+                                found.append((root, sd))
+                        elif not any(b in low for b in BLOCK_PATTERNS):
+                            nxt.append(sd)
+                level = nxt
+    # Steam-emulator saves (CODEX/SmartSteamEmu-style installs)
+    found.extend(_emu_save_roots())
     # dedupe + exclude our own config dir (its name contains "save")
     conf = config_dir().resolve()
     seen = set()
@@ -591,8 +715,9 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
 def key_for(path: str | Path, root: str | Path | None = None) -> str:
     path = Path(path)
     if root is None:
+        candidates = scan_roots() + install_roots()
         root = next(
-            (r for r in scan_roots() if str(path).lower().startswith(str(r).lower())),
+            (r for r in candidates if str(path).lower().startswith(str(r).lower())),
             path.parent,
         )
     rel = os.path.relpath(str(path), str(root))
