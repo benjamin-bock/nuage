@@ -48,6 +48,13 @@ if IS_WIN:
     TPM_RIGHTBUTTON = 0x0002
     IDI_APPLICATION = 32512
 
+    IMAGE_ICON = 1
+    LR_LOADFROMFILE = 0x0010
+    SM_CXSMICON = 49
+
+    # LRESULT was dropped from ctypes.wintypes (Python 3.13+); pointer-sized signed int
+    LRESULT = getattr(wintypes, "LRESULT", ctypes.c_ssize_t)
+
     def _res(i: int):
         return ctypes.cast(i, wintypes.LPCWSTR)
 
@@ -59,7 +66,7 @@ if IS_WIN:
                     ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM),
                     ("time", wintypes.DWORD), ("pt", POINT)]
 
-    WNDPROC = ctypes.WINFUNCTYPE(wintypes.LRESULT, wintypes.HWND, wintypes.UINT,
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT,
                                  wintypes.WPARAM, wintypes.LPARAM)
 
     class WNDCLASSEXW(ctypes.Structure):
@@ -89,13 +96,13 @@ if IS_WIN:
     user32.CreateWindowExW.restype = wintypes.HWND
     user32.DestroyWindow.argtypes = [wintypes.HWND]
     user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    user32.DefWindowProcW.restype = wintypes.LRESULT
+    user32.DefWindowProcW.restype = LRESULT
     user32.PeekMessageW.argtypes = [ctypes.POINTER(MSG), wintypes.HWND, wintypes.UINT,
                                     wintypes.UINT, wintypes.UINT]
     user32.PeekMessageW.restype = wintypes.BOOL
     user32.TranslateMessage.argtypes = [ctypes.POINTER(MSG)]
     user32.DispatchMessageW.argtypes = [ctypes.POINTER(MSG)]
-    user32.DispatchMessageW.restype = wintypes.LRESULT
+    user32.DispatchMessageW.restype = LRESULT
     user32.CreatePopupMenu.restype = wintypes.HMENU
     user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR]
     user32.TrackPopupMenu.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int,
@@ -106,6 +113,11 @@ if IS_WIN:
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
     user32.LoadIconW.restype = wintypes.HICON
+    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                                  ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.LoadImageW.restype = wintypes.HICON
+    user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    user32.GetSystemMetrics.restype = ctypes.c_int
     user32.DestroyIcon.argtypes = [wintypes.HICON]
     shell32.ExtractIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT]
     shell32.ExtractIconW.restype = wintypes.HICON
@@ -132,18 +144,33 @@ if IS_WIN:
         MENU_SHOW, MENU_SYNC, MENU_AUTO, MENU_EXIT = 1, 2, 3, 4
         _CLASS = "CloudSaveSyncTrayWnd"
 
-        def __init__(self, tooltip: str, on_show, on_sync, on_toggle_auto, on_exit, is_auto_on):
+        def __init__(self, tooltip: str, on_show, on_sync, on_toggle_auto, on_exit,
+                     is_auto_on, icon_path: str | None = None):
             self.tooltip = tooltip
             self.on_show = on_show
             self.on_sync = on_sync
             self.on_toggle_auto = on_toggle_auto
             self.on_exit = on_exit
             self.is_auto_on = is_auto_on
+            self.icon_path = icon_path
             self.hwnd = None
             self._hicon = None
             self._added = False
             global _handler
             _handler = self
+
+        def _load_hicon(self):
+            """Bundled app icon (preferred), else the exe's, else the system default."""
+            if self.icon_path:
+                size = user32.GetSystemMetrics(SM_CXSMICON) or 16
+                h = user32.LoadImageW(None, self.icon_path, IMAGE_ICON,
+                                      size, size, LR_LOADFROMFILE)
+                if h:
+                    return h
+            hicon = shell32.ExtractIconW(None, sys.executable, 0)
+            if not hicon or hicon == 1:  # 1 = "no icon in file" -> system default
+                hicon = user32.LoadIconW(None, _res(IDI_APPLICATION))
+            return hicon
 
         def create(self):
             """Hidden message-only window + NIM_ADD. Must run on the Tk main thread."""
@@ -161,9 +188,7 @@ if IS_WIN:
                 0, 0, 0, 0, None, None, hinst, None)
             if not self.hwnd:
                 raise ctypes.WinError()
-            hicon = shell32.ExtractIconW(None, sys.executable, 0)
-            if not hicon or hicon == 1:  # 1 = "no icon in file" -> system default
-                hicon = user32.LoadIconW(None, _res(IDI_APPLICATION))
+            hicon = self._load_hicon()
             self._hicon = hicon
             nid = NOTIFYICONDATAW()
             nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
@@ -210,6 +235,18 @@ if IS_WIN:
             if self._hicon:
                 user32.DestroyIcon(self._hicon)
                 self._hicon = None
+
+        def set_tooltip(self, text: str):
+            """Update the tray tooltip (e.g. to show the auto-sync state)."""
+            self.tooltip = text
+            if self._added and self.hwnd:
+                nid = NOTIFYICONDATAW()
+                nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+                nid.hWnd = self.hwnd
+                nid.uID = 1
+                nid.uFlags = NIF_TIP
+                nid.szTip = text[:127]
+                shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
 
         def _on_message(self, hwnd, msg, wParam, lParam):
             if msg == TRAY_CALLBACK:
@@ -259,4 +296,7 @@ else:
             pass
 
         def remove(self):
+            pass
+
+        def set_tooltip(self, text: str):
             pass
