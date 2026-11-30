@@ -1,4 +1,4 @@
-"""Command-line interface for Cloud Save Sync."""
+"""Command-line interface for Nuage."""
 from __future__ import annotations
 
 import argparse
@@ -17,7 +17,7 @@ def _prompt(text: str, default: str) -> str:
 
 def cmd_init(args) -> int:
     cfg = core.load_config()
-    print("=== Cloud Save Sync configuration ===")
+    print("=== Nuage configuration ===")
     print("Providers: 'onedrive-local' (RECOMMENDED: local OneDrive folder, no OAuth,")
     print("  also works with work/school accounts), 'gdrive-local', 'dropbox-local',")
     print("  'icloud', 'local:<path>', or an rclone remote: onedrive, gdrive, dropbox, mega...")

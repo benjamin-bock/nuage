@@ -53,7 +53,7 @@ def fetch(target: str) -> Path | None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         zpath = Path(td) / zip_name
-        req = urllib.request.Request(url, headers={"User-Agent": "cloud-save-sync/3.0 (+https://rclone.org)"})
+        req = urllib.request.Request(url, headers={"User-Agent": "nuage/3.0 (+https://rclone.org)"})
         with urllib.request.urlopen(req) as resp, open(zpath, "wb") as fh:
             shutil.copyfileobj(resp, fh)
         with zipfile.ZipFile(zpath) as z:

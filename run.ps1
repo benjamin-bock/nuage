@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Launches Cloud Save Sync, finding Python reliably
+    Launches Nuage, finding Python reliably
     (py launcher -> known install -> PATH), even if the Microsoft Store stub shadows python.
 
     .\run.ps1                 -> GUI

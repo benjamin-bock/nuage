@@ -1,11 +1,11 @@
 #!/bin/sh
-# Cloud Save Sync - automatic setup (Linux / macOS)
+# Nuage - automatic setup (Linux / macOS)
 # Double-click or run: sh setup.sh  -> opens a terminal, does everything, then launches the GUI.
 set -e
 cd "$(dirname "$0")"
 
 echo "============================================================"
-echo "  Cloud Save Sync - automatic setup"
+echo "  Nuage - automatic setup"
 echo "============================================================"
 
 PY=python3

@@ -1,0 +1,21 @@
+# systemd user service for Nuage (Linux).
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp packaging/nuage.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nuage.service
+# The packaged binary is expected at ~/bin/nuage/Nuage;
+# otherwise adapt ExecStart to point at savesync.py + python3.
+
+[Unit]
+Description=Nuage (game saves <-> cloud sync)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/bin/nuage/Nuage --cli watch
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

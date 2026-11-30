@@ -20,19 +20,19 @@ jobs:
             add-data: "vendor/windows-amd64/rclone.exe;vendor/windows-amd64"
             add-icons: "packaging/icons;icons"
             icon-args: "--icon packaging/icons/app.ico"
-            artifact: dist/CloudSaveSync.exe
+            artifact: dist/Nuage.exe
           - os: ubuntu-latest
             target: linux-amd64
             add-data: "vendor/linux-amd64/rclone:vendor/linux-amd64"
             add-icons: "packaging/icons:icons"
             icon-args: ""
-            artifact: dist/CloudSaveSync
+            artifact: dist/Nuage
           - os: macos-latest
             target: macos-arm64
             add-data: "vendor/macos-arm64/rclone:vendor/macos-arm64"
             add-icons: "packaging/icons:icons"
-            icon-args: "--icon CloudSaveSync.icns"
-            artifact: dist/CloudSaveSync
+            icon-args: "--icon Nuage.icns"
+            artifact: dist/Nuage
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -50,22 +50,22 @@ jobs:
       - name: build macOS icns
         if: runner.os == 'macOS'
         run: |
-          mkdir -p CloudSaveSync.iconset
-          cp packaging/icons/app-16.png   CloudSaveSync.iconset/icon_16x16.png
-          cp packaging/icons/app-32.png   CloudSaveSync.iconset/icon_16x16@2x.png
-          cp packaging/icons/app-32.png   CloudSaveSync.iconset/icon_32x32.png
-          cp packaging/icons/app-64.png   CloudSaveSync.iconset/icon_32x32@2x.png
-          cp packaging/icons/app-128.png  CloudSaveSync.iconset/icon_128x128.png
-          cp packaging/icons/app-256.png  CloudSaveSync.iconset/icon_128x128@2x.png
-          cp packaging/icons/app-256.png  CloudSaveSync.iconset/icon_256x256.png
-          cp packaging/icons/app-512.png  CloudSaveSync.iconset/icon_256x256@2x.png
-          cp packaging/icons/app-512.png  CloudSaveSync.iconset/icon_512x512.png
-          cp packaging/icons/app-1024.png CloudSaveSync.iconset/icon_512x512@2x.png
-          iconutil -c icns CloudSaveSync.iconset -o CloudSaveSync.icns
+          mkdir -p Nuage.iconset
+          cp packaging/icons/app-16.png   Nuage.iconset/icon_16x16.png
+          cp packaging/icons/app-32.png   Nuage.iconset/icon_16x16@2x.png
+          cp packaging/icons/app-32.png   Nuage.iconset/icon_32x32.png
+          cp packaging/icons/app-64.png   Nuage.iconset/icon_32x32@2x.png
+          cp packaging/icons/app-128.png  Nuage.iconset/icon_128x128.png
+          cp packaging/icons/app-256.png  Nuage.iconset/icon_128x128@2x.png
+          cp packaging/icons/app-256.png  Nuage.iconset/icon_256x256.png
+          cp packaging/icons/app-512.png  Nuage.iconset/icon_256x256@2x.png
+          cp packaging/icons/app-512.png  Nuage.iconset/icon_512x512.png
+          cp packaging/icons/app-1024.png Nuage.iconset/icon_512x512@2x.png
+          iconutil -c icns Nuage.iconset -o Nuage.icns
 
       - name: build exe
         run: >
-          pyinstaller --onefile --windowed --name CloudSaveSync
+          pyinstaller --onefile --windowed --name Nuage
           --add-data "${{ matrix.add-data }}"
           --add-data "${{ matrix.add-icons }}"
           ${{ matrix.icon-args }}
@@ -73,7 +73,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CloudSaveSync-${{ matrix.target }}
+          name: Nuage-${{ matrix.target }}
           path: ${{ matrix.artifact }}
 
   release:
@@ -87,7 +87,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: CloudSaveSync-*
+          pattern: Nuage-*
           path: release-bin
           merge-multiple: false
 
@@ -105,10 +105,10 @@ jobs:
             --jq ".[] | select(.tag_name==\"$tag\") | .id" \
             | while read -r id; do gh api -X DELETE "repos/{owner}/{repo}/releases/$id" || true; done
           gh release create "$tag" --title "Nuage $tag" --generate-notes $prerelease
-          # renomme pour eviter les collisions de noms (linux/macos = "CloudSaveSync")
+          # renomme pour eviter les collisions de noms (linux/macos = "Nuage")
           mkdir -p dist-release
-          cp release-bin/CloudSaveSync-windows-amd64/CloudSaveSync.exe dist-release/CloudSaveSync-windows-amd64.exe
-          cp release-bin/CloudSaveSync-linux-amd64/CloudSaveSync     dist-release/CloudSaveSync-linux-amd64
-          cp release-bin/CloudSaveSync-macos-arm64/CloudSaveSync     dist-release/CloudSaveSync-macos-arm64
+          cp release-bin/Nuage-windows-amd64/Nuage.exe dist-release/Nuage-windows-amd64.exe
+          cp release-bin/Nuage-linux-amd64/Nuage     dist-release/Nuage-linux-amd64
+          cp release-bin/Nuage-macos-arm64/Nuage     dist-release/Nuage-macos-arm64
           ls -la dist-release
           gh release upload "$tag" dist-release/* --clobber

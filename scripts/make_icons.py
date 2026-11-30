@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Cloud Save Sync / Nuage app icon set (PNG + ICO), stdlib only.
+"""Generate the Nuage app icon set (PNG + ICO), stdlib only.
 
 Design: blue gradient rounded square, white cloud, two-way sync arrows
 (up + down) as cut-outs inside the cloud.

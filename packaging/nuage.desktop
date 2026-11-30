@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Cloud Save Sync
+Name=Nuage
 Comment=Bidirectional sync of game saves to the cloud
-Exec=/usr/bin/env python3 /opt/CloudSaveSync/savesync.py gui
+Exec=/usr/bin/env python3 /opt/nuage/savesync.py gui
 # Adapt Exec= to the real path of the packaged app (or launch the AppImage):
-# Exec=%h/bin/CloudSaveSync/CloudSaveSync
-Icon=cloud-save-sync
+# Exec=%h/bin/nuage/Nuage
+Icon=nuage
 Terminal=false
 Categories=Utility;Game;
-StartupWMClass=cloud-save-sync
+StartupWMClass=nuage
