@@ -178,7 +178,8 @@ class SettingsDialog(tk.Toplevel):
 
         # 2: cloud root folder (free text)
         add_row(2, "Cloud root folder",
-                ttk.Entry(body, textvariable=self.remote_dir_var, width=42))
+                ttk.Entry(body, textvariable=self.remote_dir_var, width=42),
+                "name of the root folder where your save files are stored in the cloud (e.g. 'Nuage/')")
 
         # 3: engine on/off toggle
         add_row(3, "Engine",
