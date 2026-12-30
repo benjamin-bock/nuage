@@ -10,8 +10,12 @@ Generated (committed):
                                            (mark auto-cropped, centered, small margin)
   packaging/icons/app.ico                  multi-size ICO 16..256 (tray, taskbar, exe)
   packaging/icons/logo-complete-small.png  384 px wide, transparent (GUI About dialog)
-  packaging/icons/logo-complete-readme.png 1024 px wide, composited on white
-                                           (README.md — readable on dark & light themes)
+  packaging/icons/logo-complete-readme-light.png  1024 px wide, transparent
+                                           (README.md, light GitHub theme)
+  packaging/icons/logo-complete-readme-dark.png   1024 px wide, transparent, wordmark
+                                           lightened for dark backgrounds
+                                           (README.md, dark GitHub theme — the navy
+                                           wordmark would be invisible on #0d1117)
 
 Run:  python scripts/make_icons.py
 
@@ -378,17 +382,91 @@ def square_icon(buf: bytearray, size: int) -> bytearray:
     return square
 
 
-def composite_over_white(buf: bytearray) -> bytearray:
-    """Premultiplied RGBA -> opaque RGBA on a white background."""
-    out = bytearray(len(buf))
-    for i in range(0, len(buf), 4):
-        a = buf[i + 3]
-        add = 255 - a
-        out[i] = min(255, buf[i] + add)
-        out[i + 1] = min(255, buf[i + 1] + add)
-        out[i + 2] = min(255, buf[i + 2] + add)
-        out[i + 3] = 255
-    return out
+# ------------------------------------------------------- dark-mode wordmark --
+
+def _rgb_to_hsl(r: int, g: int, b: int) -> tuple[float, float, float]:
+    r, g, b = r / 255, g / 255, b / 255
+    mx, mn = max(r, g, b), min(r, g, b)
+    l = (mx + mn) / 2
+    if mx == mn:
+        return 0.0, 0.0, l
+    d = mx - mn
+    s = d / (2 - mx - mn) if l > 0.5 else d / (mx + mn)
+    if mx == r:
+        h = ((g - b) / d) % 6
+    elif mx == g:
+        h = (b - r) / d + 2
+    else:
+        h = (r - g) / d + 4
+    return h * 60, s, l
+
+
+def _hsl_to_rgb(h: float, s: float, l: float) -> tuple[int, int, int]:
+    c = (1 - abs(2 * l - 1)) * s
+    x = c * (1 - abs((h / 60) % 2 - 1))
+    m = l - c / 2
+    if h < 60:
+        r, g, b = c, x, 0.0
+    elif h < 120:
+        r, g, b = x, c, 0.0
+    elif h < 180:
+        r, g, b = 0.0, c, x
+    elif h < 240:
+        r, g, b = 0.0, x, c
+    elif h < 300:
+        r, g, b = x, 0.0, c
+    else:
+        r, g, b = c, 0.0, x
+    return (round((r + m) * 255), round((g + m) * 255), round((b + m) * 255))
+
+
+def find_text_top(buf: bytes | bytearray, w: int, h: int) -> int:
+    """Y where the wordmark starts: the first row after the largest vertical
+    gap of empty rows inside the content area (cloud above, text below).
+    Fallback: 60% of the content height."""
+    rows = [0] * h
+    for y in range(h):
+        row = y * w * 4
+        n = 0
+        for x in range(w):
+            if buf[row + x * 4 + 3] > ALPHA_THRESHOLD:
+                n += 1
+        rows[y] = n
+    ys = [y for y in range(h) if rows[y] > 0]
+    if not ys:
+        return h
+    y0, y1 = ys[0], ys[-1]
+    best_gap, best_top = 0, y0 + (y1 - y0) * 6 // 10
+    y = y0
+    while y <= y1:
+        if rows[y] == 0:
+            start = y
+            while y <= y1 and rows[y] == 0:
+                y += 1
+            if y - start > best_gap:
+                best_gap, best_top = y - start, y
+        y += 1
+    if best_gap < max(3, h // 100):
+        return y0 + (y1 - y0) * 6 // 10
+    return best_top
+
+
+def lighten_text(buf: bytearray, w: int, h: int, y_start: int, k: float = 0.8) -> None:
+    """In place: raise the HSL lightness of dark pixels at y >= y_start toward
+    white (hue/saturation and alpha kept, so anti-aliasing stays clean).
+    Used for the dark-theme README variant: the navy wordmark (#083878) would
+    be invisible on GitHub's dark background (#0d1117)."""
+    for y in range(y_start, h):
+        row = y * w * 4
+        for x in range(w):
+            i = row + x * 4
+            if buf[i + 3] == 0:
+                continue
+            hh, s, l = _rgb_to_hsl(buf[i], buf[i + 1], buf[i + 2])
+            if l >= 0.6:
+                continue  # already light: leave untouched
+            r, g, b = _hsl_to_rgb(hh, s, l + (1 - l) * k)
+            buf[i], buf[i + 1], buf[i + 2] = r, g, b
 
 
 # ------------------------------------------------------------------- main --
@@ -454,10 +532,20 @@ def gen_logos() -> None:
     print(f"logo-complete-small.png written ({ABOUT_LOGO_W}x{small_h}, About dialog)")
 
     big_h = max(1, round(README_LOGO_W * ch / cw))
-    big = area_resize(cropped, cw, ch, README_LOGO_W, big_h)
-    write_png(OUT_DIR / "logo-complete-readme.png", README_LOGO_W, big_h,
-              composite_over_white(big))
-    print(f"logo-complete-readme.png written ({README_LOGO_W}x{big_h}, on white, README)")
+    # light GitHub theme: transparent, as-is
+    light = area_resize(cropped, cw, ch, README_LOGO_W, big_h)
+    unpremultiply(light)
+    write_png(OUT_DIR / "logo-complete-readme-light.png", README_LOGO_W, big_h, light)
+    print(f"logo-complete-readme-light.png written ({README_LOGO_W}x{big_h}, transparent)")
+
+    # dark GitHub theme: transparent, wordmark lightened (navy on #0d1117 is invisible)
+    dark = area_resize(cropped, cw, ch, README_LOGO_W, big_h)
+    unpremultiply(dark)
+    top = find_text_top(dark, README_LOGO_W, big_h)
+    lighten_text(dark, README_LOGO_W, big_h, top)
+    write_png(OUT_DIR / "logo-complete-readme-dark.png", README_LOGO_W, big_h, dark)
+    print(f"logo-complete-readme-dark.png written ({README_LOGO_W}x{big_h}, "
+          f"wordmark lightened from y={top})")
 
 
 def main() -> int:
