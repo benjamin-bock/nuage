@@ -93,6 +93,13 @@ Detection is heuristic and lives in one place — read it before changing it:
 - Quota: `check_quota()` (cached, `rclone about` for real remotes / disk usage
   for local backends), `quota_error_in()` + `_log_sync_failure()` flag
   full-storage errors, `log_quota_warning()` warns at ≥ 90% in `sync_all`.
+- `local_cloud_root_for(path)` — detects folders inside a local cloud-client
+  root (OneDrive, Google Drive, Dropbox, iCloud): `scan()` skips them,
+  `is_folder_junk()` drops them (the client already syncs them; watching them
+  would duplicate quota usage), `add_folder()` warns. `scan()` results are
+  further narrowed by `filter_already_watched()` (GUI dialog + CLI): hides
+  already-watched folders using normalized paths, nesting both directions,
+  key-renames included.
 - Duplicates are removed by resolved path; a detected folder nested inside
   another detected folder is dropped (keep the superset). `add_folder` refuses
   folders nested inside (or covering) an already-watched folder.

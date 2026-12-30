@@ -49,6 +49,12 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   dropped by **🧹 Clean** — their local folders are pointless to sync and can waste
   gigabytes. Removing any folder offers **"Don't suggest this folder again"** (persisted
   in `ignored_paths`); a manual **➕ Add** still works if you really want it.
+- **Folders already inside a cloud client are skipped too**: if a detected save folder
+  lives inside OneDrive / Google Drive / Dropbox / iCloud Drive (e.g. Documents
+  redirected to OneDrive), the client already syncs it — Nuage refuses to watch it
+  (scan skips it, **🧹 Clean** drops it, manual add warns) to avoid duplicate quota
+  usage and sync loops. Scan results also hide folders that are **already watched**
+  (including renamed keys and nested paths).
 - **Storage quota warnings**: before each sync Nuage checks the backend usage and warns
   when it is ≥ 90% full; rclone "insufficient storage" errors get a clear FULL STORAGE
   warning. Real rclone remotes report their cloud quota (`rclone about`); `*-local`
@@ -142,7 +148,7 @@ Linux/macOS one-liner setup: `sh setup.sh`.
 
 | Button | Action |
 |---|---|
-| 🔎 Scan | detect save folders → tick the ones to watch |
+| 🔎 Scan | detect save folders → tick the ones to watch (already-watched folders are hidden, incl. renamed keys and nested paths) |
 | ➕ Add… | add a folder manually |
 | ➖ Remove | stop watching a folder (cloud copy is kept) + option to never suggest it again |
 | 🔄 Sync now | bidirectional sync immediately |

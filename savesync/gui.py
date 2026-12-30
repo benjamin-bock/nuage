@@ -1034,8 +1034,16 @@ class App(tk.Tk):
         if not found:
             self.log("Nothing detected. Add a folder manually (➕).")
             return
-        self.log(f"{len(found)} folder(s) detected.")
-        ScanDialog(self, found, on_add=lambda sel: self._add_scanned(sel))
+        cfg = core.load_config()
+        new = core.filter_already_watched(found, cfg)
+        skipped = len(found) - len(new)
+        if skipped:
+            self.log(f"{skipped} detected folder(s) already watched — hidden from the list.")
+        if not new:
+            self.log("Nothing new to add — every detected folder is already watched.", "ok")
+            return
+        self.log(f"{len(new)} new folder(s) detected.")
+        ScanDialog(self, new, on_add=lambda sel: self._add_scanned(sel))
 
     def _add_scanned(self, sel):
         cfg = core.load_config()

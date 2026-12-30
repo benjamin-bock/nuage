@@ -346,6 +346,47 @@ def is_local_backend(cfg: dict) -> bool:
     return remote == "icloud" or remote.startswith("local:") or remote in LOCAL_SYNC_REMOTES
 
 
+def local_cloud_roots() -> list[Path]:
+    """Local folders already synced by a cloud client (OneDrive, Google Drive,
+    Dropbox, iCloud Drive). Watching a save folder INSIDE one of these is
+    redundant: the client already uploads it, and Nuage would store a second
+    copy in the quota (and can create sync loops)."""
+    home = Path.home()
+    roots: list[Path] = []
+    for p in sorted(home.glob("OneDrive*")):
+        if p.is_dir():
+            roots.append(p)
+    for name in ("Google Drive", "GoogleDrive", "Dropbox"):
+        p = home / name
+        if p.is_dir():
+            roots.append(p)
+    s = system()
+    if s == "Windows":
+        cands = [home / "iCloud Drive", home / "iCloudDrive"]
+    elif s == "Darwin":
+        cands = [home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"]
+    else:
+        cands = []
+    for p in cands:
+        if p.is_dir():
+            roots.append(p)
+    return roots
+
+
+def local_cloud_root_for(path: str | Path) -> Path | None:
+    """Return the local cloud-client root containing `path`, or None.
+
+    Matching is done on normalized (resolved, case-insensitive) paths so
+    redirected known folders (e.g. Documents -> OneDrive\\Documents) are
+    caught too."""
+    np = _norm_path(path)
+    for root in local_cloud_roots():
+        nr = _norm_path(root)
+        if np == nr or np.startswith(nr.rstrip("/") + "/"):
+            return root
+    return None
+
+
 def remote_spec(cfg: dict, key: str) -> str:
     """Remote spec for a key: 'onedrive:SaveSync/key' or a local path."""
     remote = str(cfg["remote"])
@@ -599,12 +640,16 @@ def _log_sync_failure(key: str, out: str, log=default_log) -> None:
 
 def is_folder_junk(f: dict) -> bool:
     """Folder to drop from watching: missing, false positive (blocklist,
-    app/rclone config), or an online-only game with native cloud saves."""
+    app/rclone config), online-only game with native cloud saves, or a
+    folder already inside a local cloud-client root (OneDrive…) where the
+    client already syncs it."""
     p = Path(f.get("path", ""))
     if not p.is_dir():
         return True
     if _is_online_game_path(p):
         return True  # progress lives on publisher servers; syncing is pointless
+    if local_cloud_root_for(p) is not None:
+        return True  # already synced by the cloud client; Nuage would duplicate it
     low = str(p).lower()
     if _is_allowed(low):
         return False  # known-good app data dir (e.g. Tequila) despite block words
@@ -1390,8 +1435,37 @@ def scan(cfg: dict | None = None, log=default_log) -> list[tuple[Path, Path]]:
         if _is_ignored(p, cfg):
             log(f"  skipped (ignored by user): {p}")
             continue
+        cloud_root = local_cloud_root_for(p)
+        if cloud_root is not None:
+            log(f"  skipped (inside {cloud_root.name}, already synced by its "
+                f"cloud client — watching it would duplicate the data): {p}")
+            continue
         kept.append((root, p))
     return kept
+
+
+def filter_already_watched(found: list[tuple], cfg: dict) -> list[tuple]:
+    """Keep only detected folders that are NOT already watched.
+
+    A detected folder counts as already watched when its normalized path
+    equals a watched path, sits inside one, or covers one — the same three
+    cases add_folder() refuses. Matching uses resolved, case-insensitive
+    paths and ignores the folder key, so folders whose key was renamed by
+    the user are still recognized. Used by the GUI scan dialog and the CLI
+    so already-watched folders are never re-suggested."""
+    watched = [_norm_path(f["path"]) for f in cfg.get("folders", []) if f.get("path")]
+    out = []
+    for root, p in found:
+        np = _norm_path(p)
+        if any(
+            np == w
+            or np.startswith(w.rstrip("/") + "/")
+            or w.startswith(np.rstrip("/") + "/")
+            for w in watched
+        ):
+            continue
+        out.append((root, p))
+    return out
 
 
 # Keys become cloud folder names AND part of rclone bisync's work-file names
@@ -1470,6 +1544,11 @@ def add_folder(path: str, cfg: dict | None = None, log=default_log) -> dict:
     if _is_online_game_path(full):
         log(f"WARNING: {full} looks like an online-only game (native cloud "
             f"save) — syncing it is usually pointless and can waste gigabytes.")
+    cloud_root = local_cloud_root_for(full)
+    if cloud_root is not None:
+        log(f"WARNING: {full} is inside {cloud_root} — the {cloud_root.name} "
+            f"client already syncs this folder. Nuage would store a second "
+            f"copy in your quota. Remove it unless you really mean it.")
     newp = Path(full)
     for f in cfg.get("folders", []):
         wp = f.get("path")

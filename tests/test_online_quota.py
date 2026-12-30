@@ -265,5 +265,146 @@ class QuotaTests(unittest.TestCase):
         self.assertFalse(any("FULL STORAGE" in m for m in logs))
 
 
+class FilterAlreadyWatchedTests(unittest.TestCase):
+    """Scan results must hide folders that are already watched — by exact
+    path, by nesting (either direction), or under a renamed key."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _found(self, *paths):
+        return [(self.root, Path(p)) for p in paths]
+
+    def test_exact_path_filtered(self):
+        game = self.root / "Game"
+        cfg = {"folders": [{"key": "Game", "path": str(game)}]}
+        found = self._found(str(game), str(self.root / "Other"))
+        out = core.filter_already_watched(found, cfg)
+        self.assertEqual([str(p) for _, p in out], [str(self.root / "Other")])
+
+    def test_detected_child_of_watched_parent_filtered(self):
+        # watched .../Hollow Knight Silksong, scan suggests .../default
+        parent = self.root / "Hollow Knight Silksong"
+        child = parent / "default"
+        cfg = {"folders": [{"key": "Hollow Knight Silksong", "path": str(parent)}]}
+        out = core.filter_already_watched(self._found(str(child)), cfg)
+        self.assertEqual(out, [])
+
+    def test_detected_parent_covering_watched_child_filtered(self):
+        child = self.root / "Game" / "saves"
+        cfg = {"folders": [{"key": "saves", "path": str(child)}]}
+        out = core.filter_already_watched(self._found(str(self.root / "Game")), cfg)
+        self.assertEqual(out, [])
+
+    def test_renamed_key_still_recognized(self):
+        # user renamed the key via Rename: path unchanged, key different
+        game = self.root / "SEGA" / "Judgment" / "Steam" / "22202"
+        cfg = {"folders": [{"key": "My Custom Name", "path": str(game)}]}
+        out = core.filter_already_watched(self._found(str(game)), cfg)
+        self.assertEqual(out, [])
+
+    def test_case_insensitive(self):
+        game = self.root / "Game"
+        cfg = {"folders": [{"key": "Game", "path": str(game)}]}
+        out = core.filter_already_watched(self._found(str(game).upper()), cfg)
+        self.assertEqual(out, [])
+
+    def test_new_folders_kept(self):
+        cfg = {"folders": [{"key": "A", "path": str(self.root / "A")}]}
+        found = self._found(str(self.root / "B"), str(self.root / "C"))
+        out = core.filter_already_watched(found, cfg)
+        self.assertEqual(len(out), 2)
+
+    def test_no_watched_folders_keeps_everything(self):
+        found = self._found(str(self.root / "B"))
+        out = core.filter_already_watched(found, {"folders": []})
+        self.assertEqual(len(out), 1)
+
+
+class LocalCloudRootTests(unittest.TestCase):
+    """Folders inside a local cloud-client root (OneDrive…) must not be
+    watched: the client already syncs them, Nuage would duplicate the data."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.cloud = self.root / "OneDrive"
+        self.cloud.mkdir()
+        self._orig_roots = core.local_cloud_roots
+        core.local_cloud_roots = lambda: [self.cloud]
+        self._orig_save = core.save_config
+        core.save_config = lambda cfg: None
+
+    def tearDown(self):
+        core.local_cloud_roots = self._orig_roots
+        core.save_config = self._orig_save
+        self._tmp.cleanup()
+
+    def test_root_for_inside(self):
+        deep = self.cloud / "Documents" / "My Games" / "Terraria"
+        _touch(deep, "player.plr")
+        self.assertEqual(core.local_cloud_root_for(deep), self.cloud)
+
+    def test_root_for_exact_root(self):
+        self.assertEqual(core.local_cloud_root_for(self.cloud), self.cloud)
+
+    def test_root_for_outside(self):
+        outside = self.root / "AppData" / "Game"
+        _touch(outside, "a.sav")
+        self.assertIsNone(core.local_cloud_root_for(outside))
+
+    def test_root_for_case_insensitive(self):
+        deep = self.cloud / "Documents" / "Game"
+        _touch(deep, "a.sav")
+        self.assertEqual(core.local_cloud_root_for(str(deep).upper()), self.cloud)
+
+    def test_root_for_sibling_prefix_not_matched(self):
+        # "OneDriveBackup" must NOT count as inside "OneDrive"
+        sibling = self.root / "OneDriveBackup" / "Game"
+        _touch(sibling, "a.sav")
+        self.assertIsNone(core.local_cloud_root_for(sibling))
+
+    def test_is_folder_junk_inside_cloud(self):
+        deep = self.cloud / "Documents" / "My Games" / "Terraria"
+        _touch(deep, "player.plr")
+        self.assertTrue(core.is_folder_junk({"path": str(deep)}))
+
+    def test_add_folder_warns_inside_cloud(self):
+        deep = self.cloud / "Documents" / "Game"
+        _touch(deep, "a.sav")
+        cfg = {"folders": [], "ignored_paths": []}
+        logs = []
+        core.add_folder(str(deep), cfg, log=logs.append)
+        self.assertTrue(any("already syncs" in m for m in logs))
+
+    def test_scan_skips_inside_cloud(self):
+        inside = self.cloud / "Documents" / "My Games" / "Terraria"
+        _touch(inside, "player.plr")
+        outside = self.root / "Roaming" / "Balatro" / "1"
+        _touch(outside, "save.jkr")
+        patches = {
+            "scan_roots": lambda cfg=None: [self.root],
+            "install_roots": lambda cfg=None: [],
+            "_emu_save_roots": lambda: [],
+            "_tequila_save_roots": lambda: [],
+        }
+        orig = {k: getattr(core, k) for k in patches}
+        for k, v in patches.items():
+            setattr(core, k, v)
+        try:
+            logs = []
+            found = [str(p) for _, p in core.scan({"ignored_paths": []}, log=logs.append)]
+            self.assertFalse(any("Terraria" in f for f in found))
+            self.assertTrue(any("Balatro" in f for f in found))
+            self.assertTrue(any("already synced" in m for m in logs))
+        finally:
+            for k, v in orig.items():
+                setattr(core, k, v)
+
+
 if __name__ == "__main__":
     unittest.main()
