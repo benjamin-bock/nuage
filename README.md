@@ -74,7 +74,8 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   (~2 s), immediately fetches the latest cloud saves (so the game cannot overwrite them),
   shows a small always-on-top toast ("☁ Nuage — \<game\>: saves up to date ✓"), freezes
   change-triggered syncs while you play, and pushes your saves back when the game exits.
-  Detection is automatic (folder paths + Steam install dirs); force a specific exe with
+  Detection is automatic (folder paths + Steam install dirs + your **game install
+  folders** like `C:\Games`); force a specific exe with
   **🎮 Game exe…** or CLI `game-exe`. See the *Game detection* section below.
 - **New PC detection**: if the local folder is empty and the cloud has saves, they are downloaded first — the cloud is never wiped by an empty folder.
 - **Automatic updates**: at startup Nuage checks the [GitHub releases](https://github.com/benjamin-bock/nuage/releases)
@@ -186,6 +187,7 @@ python savesync.py --cli clean                # remove false positives
 python savesync.py --cli watch                # continuous auto-sync (+ game detection)
 python savesync.py --cli games                # exe -> folder detection map + running games (read-only)
 python savesync.py --cli game-exe "<key>" [exe...]  # set/clear a folder's game executable(s)
+python savesync.py --cli game-root [--add|--remove "<path>"]  # manage game install folders (scanned for exes)
 ```
 
 ### On the other device
@@ -267,6 +269,7 @@ Config file (JSON):
 | `game_poll_sec` | process polling interval for game detection, in seconds (default `2`) |
 | `update_check` | check the GitHub releases API for a newer version at GUI startup (default `true`; the download only starts after you accept) |
 | `update_skipped` | release tag muted via *Skip this version* in the update dialog (default `""`) |
+| `game_roots` | folders where games are installed, e.g. `["C:\\Games"]` — scanned (read-only, cached 5 min) for each game's top-level exes, linked to watched folders by containment or name (default `[]`; set via Settings → *Game install folders* or CLI `game-root --add`) |
 | `folders[].game_exe` | optional manual game executable(s) for a watched folder, e.g. `["terraria.exe"]` — takes precedence over auto-detection |
 
 ## Automation
@@ -289,7 +292,9 @@ and make sure its saves are safe — with no DLL injection and no external servi
 1. **Detection** — a background thread polls running processes every `game_poll_sec`
    (default 2 s) and matches exe names against a map built from your watched folders:
    path components (`Documents\My Games\Terraria` → `terraria.exe`), top-level exes of
-   Steam install dirs, and your manual `game_exe` overrides (the "Add a program"
+   Steam install dirs, top-level exes of each game folder inside your configured
+   **game roots** (e.g. `C:\Games\Terraria\Terraria.exe`, linked to watched folders by
+   containment or name), and your manual `game_exe` overrides (the "Add a program"
    equivalent). Generic components (Documents, Steam, appids, the user name…) are skipped.
 2. **On launch** — Nuage immediately syncs that folder (fetches the latest cloud saves,
    so the game cannot overwrite newer cloud saves) and shows a small always-on-top
@@ -304,8 +309,12 @@ and make sure its saves are safe — with no DLL injection and no external servi
 
 Honest limits: detection happens ~2 s **after** the process starts (Nuage cannot
 intercept the launch itself), so the launch fetch wins the race in practice (games
-usually write saves only after their menu loads) but it is not a guarantee. If
-auto-detection misses a game (exotic exe name), set it once with **🎮 Game exe…** in the
+usually write saves only after their menu loads) but it is not a guarantee. Tell Nuage
+where your games live **once** — **⚙ Settings → Game install folders** (e.g.
+`C:\Games; D:\Jeux`) or `python savesync.py --cli game-root --add "C:\Games"` — and
+`scan` / `games` will list the exes found there (read-only; the root scan is cached
+5 min because detection polls every 2 s). If auto-detection still misses a game
+(exotic exe name, emulator saves), set it once with **🎮 Game exe…** in the
 GUI or `python savesync.py --cli game-exe "<key>" game.exe`; inspect the current map
 anytime with `python savesync.py --cli games` (read-only). Enable/disable in
 **⚙ Settings** (*Detect running games*, *Show the game confirmation toast*).

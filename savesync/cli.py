@@ -36,12 +36,29 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _print_game_exe_scan() -> None:
+    """Read-only summary of the game exes found in the configured game roots."""
+    cfg = core.load_config()
+    roots = core.configured_game_roots(cfg)
+    if not roots:
+        print("Tip: tell Nuage where your games are installed to auto-detect their exes:")
+        print('  game-root --add "C:\\Games"   (or Settings -> Game install folders)')
+        return
+    index = core.scan_game_exes(cfg, ttl=0)
+    print(f"Game exes detected in {len(roots)} game root(s):")
+    if not index:
+        print("  (none found — check the configured folders)")
+    for gname, info in sorted(index.items()):
+        print(f"  {info['dir']}: {', '.join(info['exes'])}")
+
+
 def cmd_scan(args) -> int:
     if args.auto:
         core.clean_config()  # drop old false positives before rescanning
     found = core.scan()
     if not found:
         print("No save folder detected.")
+        _print_game_exe_scan()
         return 0
     cfg = core.load_config()
     new = core.filter_already_watched(found, cfg)
@@ -50,6 +67,7 @@ def cmd_scan(args) -> int:
         print(f"({skipped} already watched, hidden)")
     if not new:
         print("Nothing new — every detected folder is already watched.")
+        _print_game_exe_scan()
         return 0
     print("Detected save folders:")
     for i, (root, p) in enumerate(new):
@@ -60,6 +78,7 @@ def cmd_scan(args) -> int:
         print("Done. Check with: list")
     else:
         print('Manual add: add "<path>"   |   add all: scan --auto')
+    _print_game_exe_scan()
     return 0
 
 
@@ -184,6 +203,47 @@ def cmd_games(args) -> int:
     for exe, key in sorted(mapping.items(), key=lambda kv: (kv[1], kv[0])):
         running = "  <-- RUNNING" if exe in procs else ""
         print(f"  [{key}] {exe}{running}")
+    roots = core.configured_game_roots(cfg)
+    if roots:
+        index = core.scan_game_exes(cfg, ttl=0)
+        print(f"\nGame roots scanned ({len(roots)}):")
+        for r in roots:
+            print(f"  {r}")
+        if not index:
+            print("  (no game exe found in these roots)")
+        for gname, info in sorted(index.items()):
+            print(f"  {info['dir']}: {', '.join(info['exes'])}")
+    else:
+        print('\nNo game root configured — add one to auto-detect exes: '
+              'game-root --add "C:\\Games"')
+    return 0
+
+
+def cmd_game_root(args) -> int:
+    """Manage game roots: folders where games are installed (scanned for exes)."""
+    if args.add:
+        try:
+            core.add_game_root(args.add)
+        except FileNotFoundError as e:
+            print(f"ERROR: {e}")
+            return 1
+        return 0
+    if args.remove:
+        core.remove_game_root(args.remove)
+        return 0
+    cfg = core.load_config()
+    roots = core.configured_game_roots(cfg)
+    if not roots:
+        print('No game root configured. Add one: game-root --add "C:\\Games"')
+        return 0
+    print("Game roots (scanned for game exes):")
+    for r in roots:
+        print(f"  {r}")
+    index = core.scan_game_exes(cfg, ttl=0)
+    if not index:
+        print("  (no game exe found in these roots)")
+    for gname, info in sorted(index.items()):
+        print(f"  {info['dir']}: {', '.join(info['exes'])}")
     return 0
 
 
@@ -301,6 +361,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("games", help="show the exe -> folder detection map + running games").set_defaults(func=cmd_games)
     sub.add_parser("check-update", help="check GitHub for a newer Nuage release").set_defaults(func=cmd_check_update)
     sub.add_parser("quota", help="show cloud/disk storage usage").set_defaults(func=cmd_quota)
+    pgr = sub.add_parser("game-root", help="manage game install folders scanned for game exes")
+    pgr.add_argument("--add", metavar="PATH", help='add a game folder, e.g. "C:\\Games"')
+    pgr.add_argument("--remove", metavar="PATH", help="remove a game folder")
+    pgr.set_defaults(func=cmd_game_root)
     return p
 
 
