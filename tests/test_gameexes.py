@@ -155,8 +155,8 @@ class BuildGameMapRootTests(unittest.TestCase):
 
 class ParseGameRootsTests(unittest.TestCase):
     def test_semicolon_separated(self):
-        self.assertEqual(core.parse_game_roots("C:\\Games; D:\\Jeux ;; ;E:\\Games"),
-                         ["C:\\Games", "D:\\Jeux", "E:\\Games"])
+        self.assertEqual(core.parse_game_roots("C:\\Games; D:\\Games ;; ;E:\\Games"),
+                         ["C:\\Games", "D:\\Games", "E:\\Games"])
 
     def test_empty_and_blank(self):
         self.assertEqual(core.parse_game_roots(""), [])
