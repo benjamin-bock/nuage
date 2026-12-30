@@ -8,6 +8,7 @@ import tkinter as tk
 import time
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
+from . import __version__
 from . import core
 from . import tray
 
@@ -298,6 +299,34 @@ class GameExeDialog(tk.Toplevel):
     def _clear(self):
         self.exe_var.set("")
         self._apply([])
+class AboutDialog(tk.Toplevel):
+    """About box: full logo, version, license and project link."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("About Nuage")
+        self.resizable(False, False)
+        self.transient(master)
+        self._logo = None
+
+        logo = core.app_logo()
+        if logo:
+            try:
+                self._logo = tk.PhotoImage(file=logo)
+                ttk.Label(self, image=self._logo).pack(padx=20, pady=(18, 10))
+            except tk.TclError:
+                self._logo = None
+        ttk.Label(self, text="Nuage — Cloud Save Sync",
+                  font=("TkDefaultFont", 12, "bold")).pack()
+        ttk.Label(self, text=f"Version {__version__}").pack(pady=(2, 10))
+        ttk.Label(self, text="Bidirectional sync of your PC game saves to your own cloud\n"
+                             "(OneDrive, Google Drive, Dropbox…) via rclone bisync.\n"
+                             "No account on our side — your saves never leave your cloud.",
+                  justify="center", foreground="gray").pack(padx=20, pady=(0, 10))
+        ttk.Label(self, text="Free & open source — MIT License\n"
+                             "https://github.com/benjamin-bock/nuage",
+                  justify="center").pack(pady=(0, 6))
+        ttk.Button(self, text="OK", command=self.destroy).pack(pady=(4, 14))
 
 
 class App(tk.Tk):
@@ -335,18 +364,43 @@ class App(tk.Tk):
             self.after(1500, self._start_game_watch)
 
     def _set_window_icon(self):
-        png = core.app_icon("png")
-        if not png:
+        imgs = []
+        for size in (64, 256):
+            png = core.app_icon("png", size)
+            if not png:
+                continue
+            try:
+                imgs.append(tk.PhotoImage(file=png))
+            except tk.TclError:
+                pass
+        if not imgs:
             return
         try:
-            img = tk.PhotoImage(file=png)
-            self.iconphoto(True, img)
-            self._icon_img = img  # keep a reference so Tk keeps the icon
+            self.iconphoto(True, *imgs)  # title bar + taskbar pick the best size
+            self._icon_img = imgs  # keep references so Tk keeps the icons
         except tk.TclError:
             pass
 
     # ------------------------------------------------------------- UI ----
     def _build_ui(self):
+        header = ttk.Frame(self)
+        header.pack(fill="x", padx=6, pady=(6, 0))
+        self._header_logo = None
+        logo_png = core.app_icon("png", 48)
+        if logo_png:
+            try:
+                self._header_logo = tk.PhotoImage(file=logo_png)
+                logo = ttk.Label(header, image=self._header_logo, cursor="hand2")
+                logo.pack(side="left", padx=(0, 8))
+                logo.bind("<Button-1>", lambda _e: self.open_about())
+            except tk.TclError:
+                self._header_logo = None
+        ttk.Label(header, text="Nuage",
+                  font=("TkDefaultFont", 14, "bold")).pack(side="left")
+        ttk.Label(header, text="  Cloud Save Sync — bidirectional game-save sync "
+                               "to your own cloud",
+                  foreground="gray").pack(side="left")
+
         toolbar = ttk.Frame(self)
         toolbar.pack(fill="x", padx=6, pady=6)
         self.btn = {}
@@ -362,6 +416,7 @@ class App(tk.Tk):
             ("🧹 Clean", self.do_clean),
             ("▶ Auto-sync", self.do_start_watch),
             ("⏹ Stop", self.do_stop_watch),
+            ("ℹ About", self.open_about),
         ]:
             b = ttk.Button(toolbar, text=label, command=cmd)
             b.pack(side="left", padx=2)
@@ -516,6 +571,9 @@ class App(tk.Tk):
 
     def open_settings(self):
         SettingsDialog(self, self.cfg, on_save=self._on_settings_saved)
+
+    def open_about(self):
+        AboutDialog(self)
 
     def _on_settings_saved(self, new_cfg):
         core.save_config(new_cfg)

@@ -47,8 +47,11 @@ savesync/gui.py        Tkinter GUI (settings, scan dialog, folder list, log pane
 savesync/tray.py       Windows tray icon (ctypes + Shell_NotifyIconW); no-op stub elsewhere
 savesync/manifest.py   OPTIONAL Ludusavi manifest lookup (MIT): one-time download, stdlib
                        mini-YAML parser, JSON index cache, path-template expansion
-scripts/               fetch_rclone.py, make_icons.py (build-time tools)
-packaging/             icons, diagrams, autostart/task/service definitions
+scripts/               fetch_rclone.py, make_icons.py (build-time tools; make_icons.py
+                       regenerates packaging/icons/ from the logo masters, stdlib only)
+packaging/             icons (app icon set app-*.png/app.ico + logo masters logo-only.png /
+                       logo-complete.png — replace the masters and re-run make_icons.py to
+                       rebrand), diagrams, autostart/task/service definitions
 tests/                 stdlib unittest tests (python -m unittest discover -s tests)
 setup.bat / setup.sh   first-run setup (cloud provider, scan, autostart)
 ```

@@ -197,10 +197,16 @@ def asset_path(*rel: str) -> str | None:
     return None
 
 
-def app_icon(kind: str = "ico") -> str | None:
-    """Path of the bundled app icon ('ico' = tray/exe icon, 'png' = window icon)."""
-    name = "app.ico" if kind == "ico" else "app-256.png"
+def app_icon(kind: str = "ico", size: int = 256) -> str | None:
+    """Path of a bundled app icon ('ico' = tray/exe icon, 'png' = window icon)."""
+    name = "app.ico" if kind == "ico" else f"app-{size}.png"
     return asset_path("icons", name) or asset_path("packaging", "icons", name)
+
+
+def app_logo() -> str | None:
+    """Path of the bundled full logo (small variant, used by the About dialog)."""
+    return (asset_path("icons", "logo-complete-small.png")
+            or asset_path("packaging", "icons", "logo-complete-small.png"))
 
 
 # ---------------------------------------------------------------- rclone ----
