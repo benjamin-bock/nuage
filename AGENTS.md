@@ -146,8 +146,11 @@ no external API). Read this before changing it:
   `game_roots` (game install folders scanned for exes, e.g. `["C:\\Games"]`),
   per-folder `game_exe` (GUI 🎮 Game exe… / CLI `game-exe`; inspect with `games`).
 - GUI: `Toast` (always-on-top, top-right, auto-dismiss ~6 s) + `GameExeDialog` +
-  Settings field *Game install folders*; CLI: `games`, `game-exe`, `game-root`
+  Settings field *Game install folders* (with a 📂 Browse… folder picker);
+  CLI: `games`, `game-exe`, `game-root`
   (`scan` and `games` also print the exes found in the game roots, read-only).
+  First-run setup (`setup.bat` / `setup.sh` / CLI `init`) prompts for game roots;
+  `core.parse_game_roots` parses the semicolon-separated input everywhere.
   Tests: `tests/test_gamewatch.py` (fake process lists, injected cfg, tmp dirs —
   never the real config or real processes) and `tests/test_gameexes.py` (root scan,
   cache, root→folder matching, add/remove root).

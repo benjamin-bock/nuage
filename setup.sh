@@ -42,6 +42,14 @@ esac
 
 "$PY" -c "from savesync import core; cfg=core.load_config(); cfg['remote']='$REMOTE'; core.save_config(cfg); print('remote:', cfg['remote'], '->', core.config_path())"
 
+# game install folders (auto-detect game exes at launch)
+echo
+printf "Game install folders where your games live (e.g. ~/Games, semicolon-separated, optional - auto-detects game exes) [skip]: "
+read GAMEROOTS
+if [ -n "$GAMEROOTS" ]; then
+  "$PY" -c "from savesync import core; cfg=core.load_config(); cfg['game_roots']=core.parse_game_roots('$GAMEROOTS'); core.save_config(cfg); print('game_roots:', cfg['game_roots'])"
+fi
+
 echo
 echo "Scanning save folders automatically..."
 "$PY" savesync.py --cli scan --auto

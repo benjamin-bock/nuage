@@ -26,6 +26,10 @@ def cmd_init(args) -> int:
     cfg["engine"] = _prompt("Engine: bisync (sync) or copy (backup)", cfg["engine"])
     cfg["conflict_resolve"] = _prompt("Conflicts: newer/older/larger/smaller", cfg["conflict_resolve"])
     cfg["interval_sec"] = int(_prompt("Sync interval (s) for watch", str(cfg["interval_sec"])))
+    roots = _prompt('Game install folders (where your games live, e.g. "C:\\Games"; '
+                    "semicolon-separated, empty to skip - auto-detects game exes)",
+                    "; ".join(cfg.get("game_roots", [])))
+    cfg["game_roots"] = core.parse_game_roots(roots)
     core.save_config(cfg)
     print(f"Config saved to {core.config_path()}")
     if not core.is_local_backend(cfg) and not core.find_rclone():

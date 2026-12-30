@@ -1889,6 +1889,12 @@ def folder_game_exes(folder: dict, steam_exes=_steam_install_exes) -> set[str]:
     return out
 
 
+def parse_game_roots(text: str) -> list[str]:
+    """Parse a semicolon-separated game-roots string (Settings field, setup
+    prompts, CLI) into a clean list of folder paths."""
+    return [r.strip() for r in str(text).split(";") if r.strip()]
+
+
 def configured_game_roots(cfg: dict) -> list[Path]:
     """Existing directories from the user-configured "game_roots" list
     (folders where games are installed, e.g. C:\\Games). Deduplicated,

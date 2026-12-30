@@ -217,8 +217,11 @@ class SettingsDialog(tk.Toplevel):
                 "periodic two-way sync (pull + push)")
 
         # 8: game install folders (free text: ";"-separated paths, no fixed choices)
-        add_row(8, "Game install folders",
-                ttk.Entry(body, textvariable=self.game_roots_var, width=42),
+        roots_frame = ttk.Frame(body)
+        ttk.Entry(roots_frame, textvariable=self.game_roots_var, width=34).pack(side="left")
+        ttk.Button(roots_frame, text="📂 Browse…",
+                   command=self._browse_game_root).pack(side="left", padx=(4, 0))
+        add_row(8, "Game install folders", roots_frame,
                 'where games are installed, e.g. "C:\\Games" — scanned to auto-detect game exes')
 
         # 9+: boolean options
@@ -253,6 +256,17 @@ class SettingsDialog(tk.Toplevel):
         if d:
             self.local_path_var.set(d)
 
+    def _browse_game_root(self) -> None:
+        """Folder picker for game install folders: append the chosen folder
+        (semicolon-separated, no duplicates)."""
+        path = filedialog.askdirectory(parent=self, title="Select a game install folder")
+        if not path:
+            return
+        roots = core.parse_game_roots(self.game_roots_var.get())
+        if path.lower() not in [r.lower() for r in roots]:
+            roots.append(path)
+        self.game_roots_var.set("; ".join(roots))
+
     def _save(self):
         provider = self.provider_var.get().strip()
         local_path = self.local_path_var.get().strip()
@@ -271,7 +285,7 @@ class SettingsDialog(tk.Toplevel):
         self.cfg["conflict_resolve"] = self.conflict_var.get().strip()
         self.cfg["compare"] = self.compare_var.get().strip()
         self.cfg["watch_debounce_sec"] = _debounce_seconds(self.debounce_var.get())
-        self.cfg["game_roots"] = [r.strip() for r in self.game_roots_var.get().split(";") if r.strip()]
+        self.cfg["game_roots"] = core.parse_game_roots(self.game_roots_var.get())
         self.cfg["interval_sec"] = _period_minutes(self.period_var.get()) * 60
         for key, v in self.bvars.items():
             self.cfg[key] = bool(v.get())

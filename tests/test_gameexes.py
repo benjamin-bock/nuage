@@ -153,6 +153,16 @@ class BuildGameMapRootTests(unittest.TestCase):
         self.assertEqual(core._root_exes_for_folder(folder2, index2), set())
 
 
+class ParseGameRootsTests(unittest.TestCase):
+    def test_semicolon_separated(self):
+        self.assertEqual(core.parse_game_roots("C:\\Games; D:\\Games ;; ;E:\\Games"),
+                         ["C:\\Games", "D:\\Games", "E:\\Games"])
+
+    def test_empty_and_blank(self):
+        self.assertEqual(core.parse_game_roots(""), [])
+        self.assertEqual(core.parse_game_roots("  ; ; "), [])
+
+
 class AddRemoveGameRootTests(unittest.TestCase):
     def setUp(self):
         self._orig_save = core.save_config
