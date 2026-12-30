@@ -35,10 +35,87 @@ def _period_label(minutes: int) -> str:
 
 def _period_minutes(label: str) -> int:
     m = re.match(r"\s*(\d+)", label or "")
-    return int(m.group(1)) if m else RECOMMENDED_PERIOD_MIN
+    if not m:
+        return RECOMMENDED_PERIOD_MIN
+    n = int(m.group(1))
+    if re.search(r"\bhours?\b", label or ""):  # "1 hour" / "3 hours" -> minutes
+        n *= 60
+    return n
+
+
+# Settings dialog choices (stored values, see core.DEFAULTS). A current config
+# value outside these lists stays selectable (see _readonly_values).
+PROVIDER_CHOICES = ["onedrive-local", "onedrive", "gdrive", "dropbox", "icloud", "local"]
+CONFLICT_CHOICES = ["newer", "older", "larger", "smaller"]
+COMPARE_CHOICES = ["size,modtime", "size", "modtime", "checksum", "size,modtime,checksum"]
+DEBOUNCE_CHOICES_SEC = [1, 2, 3, 5, 10, 30]
+RECOMMENDED_DEBOUNCE_SEC = 3
+
+
+def split_remote(remote: str) -> tuple[str, str]:
+    """Config 'remote' -> (provider choice, local path).
+
+    'local:<path>' -> ('local', '<path>'); anything else (including a custom
+    rclone remote name) is returned as the provider choice with an empty path.
+    """
+    remote = (remote or "").strip()
+    if remote.startswith("local:"):
+        return "local", remote[len("local:"):].strip()
+    return remote, ""
+
+
+def join_remote(provider: str, local_path: str) -> str:
+    """(provider choice, local path) -> config 'remote' ('local' + path -> 'local:<path>')."""
+    provider = (provider or "").strip()
+    if provider == "local":
+        return "local:" + (local_path or "").strip()
+    return provider
+
+
+def _debounce_label(seconds: int) -> str:
+    base = f"{seconds} s"
+    if seconds == RECOMMENDED_DEBOUNCE_SEC:
+        base += "  (recommended)"
+    return base
+
+
+def _debounce_seconds(label: str) -> int:
+    m = re.match(r"\s*(\d+)", label or "")
+    return int(m.group(1)) if m else RECOMMENDED_DEBOUNCE_SEC
+
+
+def _readonly_values(choices: list, current: str) -> list:
+    """Drop-down values: the predefined choices, plus the current value when it
+    is a custom one, so an existing config stays displayable and selectable."""
+    values = list(choices)
+    if current and current not in values:
+        values.insert(0, current)
+    return values
 
 
 class SettingsDialog(tk.Toplevel):
+    # boolean options: (label, config key, gray hint)
+    BOOLS = [
+        ("Start auto-sync when the app launches", "auto_sync_on_start",
+         "runs in the background: watch + periodic sync"),
+        ("Sync on startup (pull cloud -> this PC)", "sync_on_start",
+         "one sync when the app opens"),
+        ("Launch at startup", "autostart",
+         "Windows: Startup folder / Linux: autostart / macOS: Login Items"),
+        ("Minimize to tray on close (Windows)", "minimize_to_tray",
+         "taskbar ^ icon; Exit in its menu quits for real"),
+        ("Start minimized in the tray (Windows)", "start_minimized",
+         "no window on launch — just the tray icon (requires minimize to tray)"),
+        ("Use online save database (Ludusavi manifest)", "manifest_lookup",
+         "MIT database of save locations; downloads ~18 MB once, then offline"),
+        ("Detect running games (session sync)", "game_watch",
+         "fetch saves when a watched game launches, push them when it exits"),
+        ("Show the game confirmation toast", "game_toast",
+         "small always-on-top window when a watched game starts/stops"),
+        ("Check for updates at startup", "update_check",
+         "one request to the GitHub releases API; asks before installing"),
+    ]
+
     def __init__(self, master, cfg: dict, on_save):
         super().__init__(master)
         self.title("Settings")
@@ -47,85 +124,153 @@ class SettingsDialog(tk.Toplevel):
         self.resizable(False, False)
         self.transient(master)
 
-        rows = [
-            ("Provider / rclone remote", "remote",
-             "onedrive-local (recommended, no OAuth), onedrive, gdrive, dropbox, icloud, local:<path>"),
-            ("Cloud root folder", "remote_dir", ""),
-            ("Engine", "engine", "bisync (sync) or copy (backup)"),
-            ("Conflicts", "conflict_resolve", "newer / older / larger / smaller"),
-            ("rclone compare", "compare", "e.g. size,modtime"),
-            ("Save-change sync delay (s)", "watch_debounce_sec",
-             "push ~3 s after saves change (e.g. when you stop playing)"),
-            ("Game install folders", "game_roots",
-             'where games are installed, e.g. "C:\\Games; D:\\Jeux" — scanned to auto-detect game exes'),
-        ]
-        self.vars = {}
-        for i, (label, key, hint) in enumerate(rows):
-            ttk.Label(self, text=label).grid(row=i, column=0, sticky="w", padx=8, pady=4)
-            disp = ("; ".join(self.cfg.get("game_roots") or [])
-                    if key == "game_roots" else str(self.cfg.get(key, "")))
-            v = tk.StringVar(value=disp)
-            ttk.Entry(self, textvariable=v, width=42).grid(row=i, column=1, padx=8, pady=4)
-            if hint:
-                ttk.Label(self, text=hint, foreground="gray").grid(row=i, column=2, sticky="w", padx=4)
-            self.vars[key] = v
-
-        # friendly two-way sync period (stored as interval_sec)
-        i = len(rows)
-        ttk.Label(self, text="Sync every").grid(row=i, column=0, sticky="w", padx=8, pady=4)
+        provider, local_path = split_remote(str(self.cfg.get("remote", "")))
+        self.provider_var = tk.StringVar(value=provider)
+        self.local_path_var = tk.StringVar(value=local_path)
+        self.remote_dir_var = tk.StringVar(value=str(self.cfg.get("remote_dir", "")))
+        # engine toggle: on = bisync (sync), off = copy (backup)
+        self.engine_var = tk.BooleanVar(
+            value=str(self.cfg.get("engine", core.DEFAULTS["engine"])) != "copy")
+        self.conflict_var = tk.StringVar(
+            value=str(self.cfg.get("conflict_resolve", core.DEFAULTS["conflict_resolve"])))
+        self.compare_var = tk.StringVar(
+            value=str(self.cfg.get("compare", core.DEFAULTS["compare"])))
+        try:
+            debounce = int(self.cfg.get("watch_debounce_sec", core.DEFAULTS["watch_debounce_sec"]))
+        except (TypeError, ValueError):
+            debounce = core.DEFAULTS["watch_debounce_sec"]
+        self.debounce_var = tk.StringVar(value=_debounce_label(debounce))
+        self.game_roots_var = tk.StringVar(value="; ".join(self.cfg.get("game_roots") or []))
         minutes = max(1, int(self.cfg.get("interval_sec", core.DEFAULTS["interval_sec"])) // 60)
+        self.period_var = tk.StringVar(value=_period_label(minutes))
+        self.bvars = {key: tk.BooleanVar(value=bool(self.cfg.get(key, core.DEFAULTS.get(key, False))))
+                      for _, key, _ in self.BOOLS}
+
+        body = ttk.Frame(self, padding=8)
+        body.pack(fill="both", expand=True)
+        self.body = body
+
+        def add_row(i, label, widget, hint=""):
+            ttk.Label(body, text=label).grid(row=i, column=0, sticky="w", padx=(0, 8), pady=4)
+            widget.grid(row=i, column=1, sticky="w", padx=(0, 8), pady=4)
+            if hint:
+                ttk.Label(body, text=hint, foreground="gray").grid(
+                    row=i, column=2, sticky="w", pady=4)
+
+        # 0: provider drop-down ("local" reveals the path row below)
+        add_row(0, "Provider / rclone remote",
+                ttk.Combobox(body, textvariable=self.provider_var, state="readonly", width=40,
+                             values=_readonly_values(PROVIDER_CHOICES, provider)),
+                "onedrive-local (recommended, no OAuth), onedrive, gdrive, dropbox, icloud, local")
+
+        # 1: local folder path — only visible when the provider is "local"
+        lbl = ttk.Label(body, text="Local folder path")
+        lbl.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=4)
+        path_frame = ttk.Frame(body)
+        ttk.Entry(path_frame, textvariable=self.local_path_var, width=36).pack(side="left")
+        ttk.Button(path_frame, text="Browse…",
+                   command=self._browse_local).pack(side="left", padx=(4, 0))
+        path_frame.grid(row=1, column=1, sticky="w", padx=(0, 8), pady=4)
+        hint = ttk.Label(body, text="folder on this PC / network drive used as the cloud",
+                         foreground="gray")
+        hint.grid(row=1, column=2, sticky="w", pady=4)
+        self._local_widgets = [lbl, path_frame, hint]
+
+        # 2: cloud root folder (free text)
+        add_row(2, "Cloud root folder",
+                ttk.Entry(body, textvariable=self.remote_dir_var, width=42))
+
+        # 3: engine on/off toggle
+        add_row(3, "Engine",
+                ttk.Checkbutton(body, text="bisync (two-way sync)", variable=self.engine_var),
+                "on = bisync (sync), off = copy (backup — nothing is ever deleted)")
+
+        # 4: conflicts drop-down
+        add_row(4, "Conflicts",
+                ttk.Combobox(body, textvariable=self.conflict_var, state="readonly", width=40,
+                             values=_readonly_values(CONFLICT_CHOICES, self.conflict_var.get())),
+                "which side wins when both changed: newer / older / larger / smaller")
+
+        # 5: rclone compare drop-down
+        add_row(5, "rclone compare",
+                ttk.Combobox(body, textvariable=self.compare_var, state="readonly", width=40,
+                             values=_readonly_values(COMPARE_CHOICES, self.compare_var.get())),
+                "fields compared to detect changes (e.g. size,modtime)")
+
+        # 6: save-change sync delay drop-down (stored as watch_debounce_sec)
+        values = [_debounce_label(s) for s in DEBOUNCE_CHOICES_SEC]
+        if debounce not in DEBOUNCE_CHOICES_SEC:
+            values.insert(0, _debounce_label(debounce))  # keep a custom value selectable
+        add_row(6, "Save-change sync delay",
+                ttk.Combobox(body, textvariable=self.debounce_var, state="readonly",
+                             width=40, values=values),
+                "push ~3 s after saves change (e.g. when you stop playing)")
+
+        # 7: friendly two-way sync period (stored as interval_sec)
         values = [_period_label(m) for m in SYNC_PERIODS_MIN]
         if minutes not in SYNC_PERIODS_MIN:
             values.insert(0, _period_label(minutes))  # keep a custom value selectable
-        self.period_var = tk.StringVar(value=_period_label(minutes))
-        ttk.Combobox(self, textvariable=self.period_var, state="readonly",
-                     width=40, values=values).grid(row=i, column=1, padx=8, pady=4, sticky="w")
-        ttk.Label(self, text="periodic two-way sync (pull + push)",
-                  foreground="gray").grid(row=i, column=2, sticky="w", padx=4)
-        period_row = i
+        add_row(7, "Sync every",
+                ttk.Combobox(body, textvariable=self.period_var, state="readonly",
+                             width=40, values=values),
+                "periodic two-way sync (pull + push)")
 
-        bools = [
-            ("Start auto-sync when the app launches", "auto_sync_on_start",
-             "runs in the background: watch + periodic sync"),
-            ("Sync on startup (pull cloud -> this PC)", "sync_on_start",
-             "one sync when the app opens"),
-            ("Launch at startup", "autostart",
-             "Windows: Startup folder / Linux: autostart / macOS: Login Items"),
-            ("Minimize to tray on close (Windows)", "minimize_to_tray",
-             "taskbar ^ icon; Exit in its menu quits for real"),
-            ("Start minimized in the tray (Windows)", "start_minimized",
-             "no window on launch — just the tray icon (requires minimize to tray)"),
-            ("Use online save database (Ludusavi manifest)", "manifest_lookup",
-             "MIT database of save locations; downloads ~18 MB once, then offline"),
-            ("Detect running games (session sync)", "game_watch",
-             "fetch saves when a watched game launches, push them when it exits"),
-            ("Show the game confirmation toast", "game_toast",
-             "small always-on-top window when a watched game starts/stops"),
-            ("Check for updates at startup", "update_check",
-             "one request to the GitHub releases API; asks before installing"),
-        ]
-        self.bvars = {}
-        for j, (label, key, hint) in enumerate(bools):
-            i = period_row + 1 + j
-            v = tk.BooleanVar(value=bool(self.cfg.get(key, core.DEFAULTS.get(key, False))))
-            ttk.Checkbutton(self, text=label, variable=v).grid(
-                row=i, column=0, columnspan=2, sticky="w", padx=8, pady=4)
+        # 8: game install folders (free text: ";"-separated paths, no fixed choices)
+        add_row(8, "Game install folders",
+                ttk.Entry(body, textvariable=self.game_roots_var, width=42),
+                'where games are installed, e.g. "C:\\Games; D:\\Jeux" — scanned to auto-detect game exes')
+
+        # 9+: boolean options
+        for j, (label, key, hint) in enumerate(self.BOOLS):
+            i = 9 + j
+            ttk.Checkbutton(body, text=label, variable=self.bvars[key]).grid(
+                row=i, column=0, columnspan=2, sticky="w", pady=4)
             if hint:
-                ttk.Label(self, text=hint, foreground="gray").grid(row=i, column=2, sticky="w", padx=4)
-            self.bvars[key] = v
+                ttk.Label(body, text=hint, foreground="gray").grid(
+                    row=i, column=2, sticky="w", pady=4)
 
-        ttk.Button(self, text="Save", command=self._save).grid(
-            row=period_row + 1 + len(bools), column=0, columnspan=3, pady=10)
+        ttk.Button(self, text="Save", command=self._save).pack(pady=(0, 10))
+
+        self._show_local_row(provider == "local")
+        self.provider_var.trace_add(
+            "write", lambda *_: self._show_local_row(self.provider_var.get() == "local"))
+
+    def _show_local_row(self, show: bool) -> None:
+        """Show/hide the local-path row. grid_remove() keeps the row options, so
+        re-gridding restores them and the other rows reflow without a gap."""
+        for w in self._local_widgets:
+            if show:
+                w.grid()
+            else:
+                w.grid_remove()
+
+    def _browse_local(self) -> None:
+        opts = {"parent": self, "title": "Choose the local cloud folder"}
+        if self.local_path_var.get().strip():
+            opts["initialdir"] = self.local_path_var.get().strip()
+        d = filedialog.askdirectory(**opts)
+        if d:
+            self.local_path_var.set(d)
 
     def _save(self):
-        for key, v in self.vars.items():
-            val = v.get().strip()
-            if key == "watch_debounce_sec":
-                val = int(val) if val else core.DEFAULTS[key]
-            elif key == "game_roots":
-                self.cfg[key] = [r.strip() for r in val.split(";") if r.strip()]
-                continue
-            self.cfg[key] = val
+        provider = self.provider_var.get().strip()
+        local_path = self.local_path_var.get().strip()
+        if not provider:
+            messagebox.showerror("Settings", "Please choose a provider / rclone remote.",
+                                 parent=self)
+            return
+        if provider == "local" and not local_path:
+            messagebox.showerror("Settings",
+                                 "Please enter the local folder path (or pick another provider).",
+                                 parent=self)
+            return
+        self.cfg["remote"] = join_remote(provider, local_path)
+        self.cfg["remote_dir"] = self.remote_dir_var.get().strip()
+        self.cfg["engine"] = "bisync" if self.engine_var.get() else "copy"
+        self.cfg["conflict_resolve"] = self.conflict_var.get().strip()
+        self.cfg["compare"] = self.compare_var.get().strip()
+        self.cfg["watch_debounce_sec"] = _debounce_seconds(self.debounce_var.get())
+        self.cfg["game_roots"] = [r.strip() for r in self.game_roots_var.get().split(";") if r.strip()]
         self.cfg["interval_sec"] = _period_minutes(self.period_var.get()) * 60
         for key, v in self.bvars.items():
             self.cfg[key] = bool(v.get())
