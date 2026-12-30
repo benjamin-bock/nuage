@@ -7,6 +7,7 @@ Legacy backup mode: "copy" engine (nothing is ever deleted).
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import platform
 import re
@@ -885,6 +886,12 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
     return final
 
 
+# Keys become cloud folder names AND part of rclone bisync's work-file names
+# (sanitized path1 + ".." + sanitized path2 under %LOCALAPPDATA%\rclone\bisync).
+# Windows rejects file names beyond ~260 chars, so keys must stay short.
+MAX_KEY_LEN = 48
+
+
 def key_for(path: str | Path, root: str | Path | None = None) -> str:
     path = Path(path)
     if root is None:
@@ -894,7 +901,12 @@ def key_for(path: str | Path, root: str | Path | None = None) -> str:
             path.parent,
         )
     rel = os.path.relpath(str(path), str(root))
-    return re.sub(r'[\\/:*?"<>|]', "_", rel)
+    key = re.sub(r'[\\/:*?"<>|]', "_", rel)
+    if len(key) > MAX_KEY_LEN:
+        # readable prefix + hash of the full key: short, unique, filesystem-safe
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+        key = key[: MAX_KEY_LEN - 9].rstrip("_") + "_" + digest
+    return key
 
 
 def add_folder(path: str, cfg: dict | None = None, log=print) -> dict:

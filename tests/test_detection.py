@@ -259,6 +259,24 @@ class KnownFolderTests(unittest.TestCase):
         self.assertIn(docs, roots)
 
 
+class KeyForTests(unittest.TestCase):
+    def test_long_keys_are_bounded_and_unique(self):
+        # rclone bisync derives work-file names from path1 + ".." + path2:
+        # over-long keys break it on Windows (~260 char limit).
+        long_rel = ("Warner Bros. Interactive Entertainment\\LEGO Batman - Legacy of the "
+                    "Dark Knight\\SaveGames\\steam\\76561197960285355")
+        k1 = core.key_for("C:\\root\\" + long_rel, root="C:\\root")
+        k2 = core.key_for("C:\\root\\" + long_rel + "\\other", root="C:\\root")
+        self.assertLessEqual(len(k1), core.MAX_KEY_LEN)
+        self.assertLessEqual(len(k2), core.MAX_KEY_LEN)
+        self.assertNotEqual(k1, k2)  # hash suffix keeps them unique
+        self.assertNotIn("\\", k1)
+
+    def test_short_keys_unchanged(self):
+        k = core.key_for("C:\\root\\Game\\Saves", root="C:\\root")
+        self.assertEqual(k, "Game_Saves")
+
+
 class SnapshotTests(unittest.TestCase):
     def test_snapshot_prunes_blocked_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
