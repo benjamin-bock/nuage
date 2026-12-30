@@ -97,7 +97,7 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   Auto-sync keeps running while minimized; *Exit* quits for real.
   Enable **Start minimized in the tray** in Settings to launch straight into the
   tray icon — no window at all (perfect together with *Launch at startup*).
-- **Rename keys** — a key is just the cloud folder name: rename it anytime (GUI **✏ Rename**
+- **Rename keys** — a key is just the cloud folder name: rename it anytime (GUI **Edit → Rename…**
   or CLI `rename <old> <new>`). The cloud folder is moved along, then a quick resync
   re-baselines the pair. Local files are never touched.
 - **Fully in the background** — no console windows ever pop up (every child process,
@@ -146,17 +146,23 @@ Linux/macOS one-liner setup: `sh setup.sh`.
 
 ### GUI
 
-| Button | Action |
+Classic **menu bar** (native on every OS — in-window on Windows/Linux with Alt
+mnemonics, system menu bar on macOS) + **3 quick-access buttons** (🔄 Sync now,
+▶ Auto-sync, ⏹ Stop — hover shows a tooltip):
+
+| Menu | Items |
 |---|---|
-| 🔎 Scan | detect save folders → tick the ones to watch (already-watched folders are hidden, incl. renamed keys and nested paths) |
-| ➕ Add… | add a folder manually |
-| ➖ Remove | stop watching a folder (cloud copy is kept) + option to never suggest it again |
-| 🔄 Sync now | bidirectional sync immediately |
-| ⚠ Conflicts | detect divergent saves (Steam Cloud-style) → pick which side to keep |
-| 👁 Status | dry-run: what would change |
-| 🧹 Clean | drop false positives / deleted paths from the watch list |
-| ▶ Auto-sync / ⏹ Stop | sync on every file change + periodic sync |
-| ⚙ Settings | cloud provider, root folder, engine, conflict policy, **sync every X** (5 min recommended), save-change delay, auto-sync on launch, sync on startup, launch at startup |
+| **File** | Add folder… (Ctrl+N) · Remove folder… (Del) · Settings… · Exit (Ctrl+Q, ⌘Q on macOS) |
+| **Edit** | Rename… (F2) · Game exe… · Clean watched list… |
+| **Tools** | Scan for saves… · Sync now (F5) · Status (dry-run) · Conflicts… · ☑ Auto-sync |
+| **Help** | Check for updates… · About Nuage |
+
+- **Scan for saves…** detects save folders → tick the ones to watch (already-watched folders are hidden, incl. renamed keys and nested paths); **Add folder…** adds one manually.
+- **Remove folder…** stops watching a folder (cloud copy is kept) + option to never suggest it again.
+- **Conflicts…** detects divergent saves (Steam Cloud-style) → pick which side to keep.
+- **Status (dry-run)** shows what would change; **Clean watched list…** drops false positives / deleted paths.
+- **Settings…**: cloud provider, root folder, engine, conflict policy, **sync every X** (5 min recommended), save-change delay, auto-sync on launch, sync on startup, launch at startup.
+- Remove/Rename are greyed out until a folder is selected; Auto-sync/Stop and the ☑ Auto-sync checkbutton follow the watcher state.
 
 On launch the app runs **one sync** (cloud → this PC) and **starts auto-sync** automatically
 (unless *Sync on startup* / *Start auto-sync when the app launches* are disabled in Settings) —
@@ -339,7 +345,7 @@ push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
 - **Will it delete my saves?** No. Deletions only propagate if *you* delete files locally.
   On a conflict (same file changed on both PCs) the newest wins and the other version is kept
   as `*.conflictN` — check with `conflicts` / the GUI.
-- **What if I played on two PCs without syncing?** Click **⚠ Conflicts** (GUI) or run
+- **What if I played on two PCs without syncing?** Open **Tools → Conflicts…** (GUI) or run
   `conflicts` (CLI): Nuage compares local vs cloud and shows both sides side by side with
   their last-modified dates — like Steam Cloud. Pick **Keep local** or **Keep cloud** and
   the losing side is renamed to a `.bak.<timestamp>` sibling (never deleted), the winning
@@ -347,7 +353,7 @@ push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
 - **Why are Fortnite / Valorant / CS not detected?** These are online-only games whose
   progress lives on publisher servers — syncing their local folders is pointless and can
   fill your quota (Fortnite replays alone can take gigabytes). Nuage skips them
-  automatically. Any other folder can be excluded permanently via **➖ Remove** →
+  automatically. Any other folder can be excluded permanently via **File → Remove folder…** →
   *"Don't suggest this folder again"*.
 - **My cloud filled up and syncs stopped.** Nuage warns at ≥ 90% usage and flags
   "insufficient storage" errors clearly. Check `quota` (CLI) or the status bar. Note:

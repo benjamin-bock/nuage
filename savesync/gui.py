@@ -670,6 +670,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------- UI ----
     def _build_ui(self):
+        self._build_menubar()
         header = ttk.Frame(self)
         header.pack(fill="x", padx=6, pady=(6, 0))
         self._header_logo = None
@@ -691,60 +692,23 @@ class App(tk.Tk):
         self._setup_toolbar_style()
         self.tips = ToolbarTips(self)
         self.btn = {}
-        # two rows of grouped buttons: sync & automation on top,
-        # watched-folder management and app actions below
-        toolbar_rows = [
-            [
-                [("sync", "🔄 Sync now",
-                  "Run a two-way sync now (pull + push)", self.do_sync),
-                 ("conflicts", "⚠ Conflicts",
-                  "Find saves that changed on both sides; pick which version to keep",
-                  self.do_conflicts),
-                 ("status", "👁 Status",
-                  "Dry-run: show what a sync would change, without touching anything",
-                  self.do_status)],
-                [("watch_start", "▶ Auto-sync",
-                  "Start auto-sync: watch the save folders + periodic sync",
-                  self.do_start_watch),
-                 ("watch_stop", "⏹ Stop",
-                  "Stop auto-sync (watching + periodic sync)", self.do_stop_watch)],
-            ],
-            [
-                [("scan", "🔎 Scan",
-                  "Detect save folders on this PC, then pick which ones to watch",
-                  self.do_scan),
-                 ("add", "➕ Add…",
-                  "Manually choose a save folder to watch", self.do_add),
-                 ("remove", "➖ Remove",
-                  "Stop watching the selected folder (cloud files are kept)",
-                  self.do_remove),
-                 ("rename", "✏ Rename",
-                  "Rename the selected folder's key (the cloud folder is moved too)",
-                  self.do_rename),
-                 ("game_exe", "🎮 Game exe…",
-                  "Set each folder's game .exe to guarantee launch/exit detection",
-                  self.do_game_exe),
-                 ("clean", "🧹 Clean",
-                  "Drop dead entries: deleted paths, online games, false positives",
-                  self.do_clean)],
-                [("settings", "⚙ Settings",
-                  "Cloud provider, sync period, autostart, tray…", self.open_settings),
-                 ("about", "ℹ About",
-                  "About Nuage: version, license, links", self.open_about)],
-            ],
-        ]
-        for groups in toolbar_rows:
-            row = ttk.Frame(self)
-            row.pack(fill="x", padx=6, pady=2)
-            for gi, group in enumerate(groups):
-                if gi:
-                    ttk.Separator(row, orient="vertical").pack(
-                        side="left", fill="y", padx=8, pady=3)
-                for key, label, tip, cmd in group:
-                    b = ttk.Button(row, text=label, command=cmd, style="Tool.TButton")
-                    b.pack(side="left", padx=2)
-                    self.btn[key] = b
-                    self.tips.register(b, tip)
+        # quick-access toolbar: the most frequent actions stay one click away,
+        # everything else lives in the menu bar
+        toolbar = ttk.Frame(self)
+        toolbar.pack(fill="x", padx=6, pady=(2, 0))
+        for key, label, tip, cmd in [
+            ("sync", "🔄 Sync now",
+             "Run a two-way sync now (pull + push) — F5", self.do_sync),
+            ("watch_start", "▶ Auto-sync",
+             "Start auto-sync: watch the save folders + periodic sync",
+             self.do_start_watch),
+            ("watch_stop", "⏹ Stop",
+             "Stop auto-sync (watching + periodic sync)", self.do_stop_watch),
+        ]:
+            b = ttk.Button(toolbar, text=label, command=cmd, style="Tool.TButton")
+            b.pack(side="left", padx=2)
+            self.btn[key] = b
+            self.tips.register(b, tip)
 
         paned = ttk.PanedWindow(self, orient="vertical")
         paned.pack(fill="both", expand=True, padx=6, pady=4)
@@ -776,6 +740,71 @@ class App(tk.Tk):
 
         self._update_button_states()
 
+    def _build_menubar(self):
+        """Classic native menu bar: in-window on Windows/Linux (Alt mnemonics),
+        in the system menu bar on macOS. Plain-text labels, standard look."""
+        mac = core.system() == "Darwin"
+        if mac:
+            try:
+                self.tk.call("tk", "appname", "Nuage")  # system menu shows "Nuage"
+            except tk.TclError:
+                pass
+
+        menubar = tk.Menu(self)
+        self.file_menu = tk.Menu(menubar, tearoff=False)
+        self.edit_menu = tk.Menu(menubar, tearoff=False)
+        self.tools_menu = tk.Menu(menubar, tearoff=False)
+        help_menu = tk.Menu(menubar, tearoff=False)
+
+        self.file_menu.add_command(label="Add folder…", accelerator="Ctrl+N",
+                                   command=self.do_add)
+        self.file_menu.add_command(label="Remove folder…", accelerator="Del",
+                                   command=self.do_remove)
+        self._idx_remove = self.file_menu.index("end")
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label="Settings…", command=self.open_settings)
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label="Exit", accelerator="⌘Q" if mac else "Ctrl+Q",
+                                   command=self._quit)
+        menubar.add_cascade(label="File", menu=self.file_menu, underline=0)
+
+        self.edit_menu.add_command(label="Rename…", accelerator="F2",
+                                   command=self.do_rename)
+        self._idx_rename = self.edit_menu.index("end")
+        self.edit_menu.add_command(label="Game exe…", command=self.do_game_exe)
+        self.edit_menu.add_command(label="Clean watched list…", command=self.do_clean)
+        menubar.add_cascade(label="Edit", menu=self.edit_menu, underline=0)
+
+        self.tools_menu.add_command(label="Scan for saves…", command=self.do_scan)
+        self.tools_menu.add_command(label="Sync now", accelerator="F5",
+                                    command=self.do_sync)
+        self.tools_menu.add_command(label="Status (dry-run)", command=self.do_status)
+        self.tools_menu.add_command(label="Conflicts…", command=self.do_conflicts)
+        self.tools_menu.add_separator()
+        self._auto_var = tk.BooleanVar(value=False)
+        self.tools_menu.add_checkbutton(label="Auto-sync", variable=self._auto_var,
+                                        command=self._toggle_auto_from_menu)
+        menubar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
+
+        help_menu.add_command(label="Check for updates…", command=self._check_updates_bg)
+        help_menu.add_command(label="About Nuage", command=self.open_about)
+        menubar.add_cascade(label="Help", menu=help_menu, underline=0)
+
+        self.config(menu=menubar)
+
+        # keyboard accelerators — main window only (dialogs are separate toplevels)
+        self.bind("<Control-n>", lambda _e: self.do_add())
+        self.bind("<Delete>", lambda _e: self.do_remove())
+        self.bind("<F2>", lambda _e: self.do_rename())
+        self.bind("<F5>", lambda _e: self.do_sync())
+        self.bind("<Command-q>" if mac else "<Control-q>", lambda _e: self._quit())
+
+    def _toggle_auto_from_menu(self):
+        if self._auto_var.get():
+            self.do_start_watch()
+        else:
+            self.do_stop_watch()
+
     def _setup_toolbar_style(self):
         """Roomier toolbar buttons: default font +2 pt and more padding,
         so the emoji icons are big enough to read at a glance."""
@@ -786,13 +815,15 @@ class App(tk.Tk):
         ttk.Style(self).configure("Tool.TButton", font=self._tool_font, padding=(10, 5))
 
     def _update_button_states(self):
-        """Grey out actions that need a selected folder or a running watcher."""
-        has_sel = bool(self.tree.selection())
-        for key in ("remove", "rename"):
-            self.btn[key].configure(state="normal" if has_sel else "disabled")
+        """Grey out selection-dependent actions (menu entries + buttons) and
+        keep the auto-sync controls in sync with the watcher state."""
+        sel_state = "normal" if self.tree.selection() else "disabled"
+        self.file_menu.entryconfig(self._idx_remove, state=sel_state)
+        self.edit_menu.entryconfig(self._idx_rename, state=sel_state)
         watching = bool(self.watcher and self.watcher.is_alive())
         self.btn["watch_start"].configure(state="disabled" if watching else "normal")
         self.btn["watch_stop"].configure(state="normal" if watching else "disabled")
+        self._auto_var.set(watching)
 
     def _set_status(self):
         r = self.cfg.get("remote", "?")
