@@ -147,6 +147,164 @@ class ScanDialog(tk.Toplevel):
         self.destroy()
 
 
+class ConflictDialog(tk.Toplevel):
+    """Steam Cloud-style divergence resolution: show both saves side by side
+    with their latest modification date, let the user pick which to keep."""
+
+    def __init__(self, master, divergences: dict[str, dict], on_resolve):
+        super().__init__(master)
+        self.title("⚠ Save conflicts detected")
+        self.geometry("720x480")
+        self.transient(master)
+        self.divergences = divergences
+        self.on_resolve = on_resolve
+        self._keys = list(divergences.keys())
+
+        ttk.Label(self, text="Both sides changed independently. Pick which version to keep:",
+                  font=("TkDefaultFont", 10, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
+
+        # folder selector if multiple conflicts
+        self._sel_var = tk.StringVar(value=self._keys[0] if self._keys else "")
+        if len(self._keys) > 1:
+            sel_frame = ttk.Frame(self)
+            sel_frame.pack(fill="x", padx=12, pady=4)
+            ttk.Label(sel_frame, text="Folder:").pack(side="left")
+            cb = ttk.Combobox(sel_frame, textvariable=self._sel_var, state="readonly",
+                              values=self._keys, width=40)
+            cb.pack(side="left", padx=8)
+            cb.bind("<<ComboboxSelected>>", lambda e: self._refresh())
+
+        # side-by-side comparison
+        compare = ttk.Frame(self)
+        compare.pack(fill="both", expand=True, padx=12, pady=8)
+
+        self._local_frame = ttk.LabelFrame(compare, text="💻 This PC (local)")
+        self._local_frame.pack(side="left", fill="both", expand=True, padx=(0, 4))
+        self._local_text = scrolledtext.ScrolledText(self._local_frame, height=14,
+                                                      wrap="word", font=("Consolas", 9),
+                                                      state="disabled")
+        self._local_text.pack(fill="both", expand=True, padx=4, pady=4)
+
+        self._remote_frame = ttk.LabelFrame(compare, text="☁ Cloud")
+        self._remote_frame.pack(side="left", fill="both", expand=True, padx=(4, 0))
+        self._remote_text = scrolledtext.ScrolledText(self._remote_frame, height=14,
+                                                       wrap="word", font=("Consolas", 9),
+                                                       state="disabled")
+        self._remote_text.pack(fill="both", expand=True, padx=4, pady=4)
+
+        # action buttons
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", padx=12, pady=(4, 10))
+        ttk.Button(btns, text="💻 Keep local", command=lambda: self._resolve("local")
+                   ).pack(side="left", padx=4)
+        ttk.Button(btns, text="☁ Keep cloud", command=lambda: self._resolve("remote")
+                   ).pack(side="left", padx=4)
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+
+        self._refresh()
+
+    @staticmethod
+    def _fmt_mtime(ts: float) -> str:
+        if not ts:
+            return "unknown"
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+
+    @staticmethod
+    def _fmt_size(n: int) -> str:
+        if n < 1024:
+            return f"{n} B"
+        if n < 1024 * 1024:
+            return f"{n / 1024:.1f} KB"
+        return f"{n / (1024 * 1024):.1f} MB"
+
+    def _fill(self, widget, side: dict, other: dict, label: str):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        latest = self._fmt_mtime(side["latest_mtime"])
+        other_latest = self._fmt_mtime(other["latest_mtime"])
+        widget.insert("end", f"Last modified: {latest}\n", "bold")
+        if side["latest_mtime"] and other["latest_mtime"]:
+            diff = abs(side["latest_mtime"] - other["latest_mtime"])
+            if side["latest_mtime"] > other["latest_mtime"]:
+                widget.insert("end", f"  → newer than {label} by {self._fmt_duration(diff)}\n", "newer")
+            elif side["latest_mtime"] < other["latest_mtime"]:
+                widget.insert("end", f"  → older than {label} by {self._fmt_duration(diff)}\n", "older")
+        widget.insert("end", f"Files: {side['file_count']}  ({self._fmt_size(side['total_size'])})\n\n")
+        for f in side["files"][:50]:
+            widget.insert("end", f"  {f}\n")
+        if len(side["files"]) > 50:
+            widget.insert("end", f"  … and {len(side['files']) - 50} more\n")
+        widget.configure(state="disabled")
+
+    @staticmethod
+    def _fmt_duration(seconds: float) -> str:
+        if seconds < 60:
+            return f"{int(seconds)}s"
+        if seconds < 3600:
+            return f"{int(seconds // 60)}min"
+        if seconds < 86400:
+            return f"{int(seconds // 3600)}h"
+        return f"{int(seconds // 86400)}d"
+
+    def _refresh(self):
+        key = self._sel_var.get()
+        d = self.divergences.get(key)
+        if not d:
+            return
+        for w, tag, fg in ((self._local_text, "bold", None),):
+            w.tag_config("bold", font=("Consolas", 9, "bold"))
+            w.tag_config("newer", foreground="#228833")
+            w.tag_config("older", foreground="#cc8800")
+        self._remote_text.tag_config("bold", font=("Consolas", 9, "bold"))
+        self._remote_text.tag_config("newer", foreground="#228833")
+        self._remote_text.tag_config("older", foreground="#cc8800")
+        self._fill(self._local_text, d["local"], d["remote"], "cloud")
+        self._fill(self._remote_text, d["remote"], d["local"], "local")
+        self._local_frame.config(text=f"💻 This PC (local) — {key}")
+        self._remote_frame.config(text=f"☁ Cloud — {key}")
+
+    def _resolve(self, keep: str):
+        key = self._sel_var.get()
+        self.on_resolve(key, keep)
+        self.destroy()
+
+
+class RemoveDialog(tk.Toplevel):
+    """Confirm removing a watched folder, with an option to never suggest
+    this path again in future scans (persisted in config ignored_paths)."""
+
+    def __init__(self, master, key: str, path: str, on_confirm):
+        super().__init__(master)
+        self.title("Remove folder")
+        self.resizable(False, False)
+        self.transient(master)
+        self.on_confirm = on_confirm
+
+        ttk.Label(self, text=f"Stop watching [{key}] ?",
+                  font=("TkDefaultFont", 10, "bold")).pack(anchor="w", padx=12, pady=(12, 2))
+        ttk.Label(self, text=path, foreground="gray", wraplength=420).pack(
+            anchor="w", padx=12, pady=(0, 6))
+        ttk.Label(self, text="Files already in the cloud are kept.").pack(
+            anchor="w", padx=12, pady=(0, 8))
+
+        self.ignore_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self, variable=self.ignore_var,
+                        text="Don't suggest this folder again in future scans"
+                        ).pack(anchor="w", padx=12, pady=(0, 4))
+        ttk.Label(self, text="(recommended for online games with native cloud saves "
+                             "and false positives)",
+                  foreground="gray").pack(anchor="w", padx=24, pady=(0, 10))
+
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", padx=12, pady=(0, 12))
+        ttk.Button(btns, text="Remove", command=self._confirm).pack(side="left", padx=4)
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+
+    def _confirm(self):
+        self.on_confirm(self.ignore_var.get())
+        self.destroy()
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -174,6 +332,21 @@ class App(tk.Tk):
             self.after(600, self.do_sync)
         if self.cfg.get("auto_sync_on_start", True):
             self.after(1200, self.do_start_watch)
+        self.after(1500, self._refresh_quota_bg)
+
+    def _refresh_quota_bg(self):
+        """Populate the quota cache so the status bar can show storage usage.
+        Runs on its own daemon thread: must not block _run_bg operations."""
+        def run():
+            try:
+                core.check_quota(core.load_config(), log=lambda m: None)
+            except Exception:
+                pass
+            try:
+                self.after(0, self._set_status)
+            except tk.TclError:
+                pass
+        threading.Thread(target=run, daemon=True).start()
 
     def _set_window_icon(self):
         png = core.app_icon("png")
@@ -198,6 +371,7 @@ class App(tk.Tk):
             ("➖ Remove", self.do_remove),
             ("✏ Rename", self.do_rename),
             ("🔄 Sync now", self.do_sync),
+            ("⚠ Conflicts", self.do_conflicts),
             ("👁 Status", self.do_status),
             ("🧹 Clean", self.do_clean),
             ("▶ Auto-sync", self.do_start_watch),
@@ -242,9 +416,16 @@ class App(tk.Tk):
         n = len([f for f in self.cfg.get("folders", []) if f.get("path")])
         auto = "auto-sync ON" if (self.watcher and self.watcher.is_alive()) else "auto-sync off"
         mins = max(1, int(self.cfg.get("interval_sec", 300)) // 60)
+        quota_txt = ""
+        q = core.cached_quota()
+        if q and q.get("pct") is not None:
+            label = "cloud" if q["source"] == "cloud" else "disk"
+            warn = " ⚠" if q["pct"] >= core.QUOTA_WARN_PCT else ""
+            quota_txt = (f"   |   {label}: {q['pct']:.0f}% full "
+                         f"({core.fmt_bytes(q['used'])}/{core.fmt_bytes(q['total'])}){warn}")
         self.status.config(
             text=f"Cloud: {r}:{rd}   |   engine: {self.cfg.get('engine')}   |   "
-                 f"{n} folder(s)   |   {auto} (every {mins} min)   |   "
+                 f"{n} folder(s)   |   {auto} (every {mins} min){quota_txt}   |   "
                  f"config: {core.config_path()}")
 
     def log(self, msg: str, tag: str | None = None):
@@ -323,8 +504,16 @@ class App(tk.Tk):
         if not found:
             self.log("Nothing detected. Add a folder manually (➕).")
             return
-        self.log(f"{len(found)} folder(s) detected.")
-        ScanDialog(self, found, on_add=lambda sel: self._add_scanned(sel))
+        cfg = core.load_config()
+        new = core.filter_already_watched(found, cfg)
+        skipped = len(found) - len(new)
+        if skipped:
+            self.log(f"{skipped} detected folder(s) already watched — hidden from the list.")
+        if not new:
+            self.log("Nothing new to add — every detected folder is already watched.", "ok")
+            return
+        self.log(f"{len(new)} new folder(s) detected.")
+        ScanDialog(self, new, on_add=lambda sel: self._add_scanned(sel))
 
     def _add_scanned(self, sel):
         cfg = core.load_config()
@@ -348,10 +537,14 @@ class App(tk.Tk):
         if not sel:
             return
         key = sel[0]
-        if messagebox.askyesno("Remove", f"Stop watching [{key}]?\n"
-                                 "(files already in the cloud are kept)"):
-            core.remove_folder(key, log=lambda m: self.log(m))
+        folder = next((f for f in self.cfg.get("folders", []) if f.get("key") == key), None)
+        path = folder.get("path", "") if folder else ""
+
+        def confirmed(ignore: bool):
+            core.remove_folder(key, ignore=ignore, log=lambda m: self.log(m))
             self.refresh_tree()
+
+        RemoveDialog(self, key, path, on_confirm=confirmed)
 
     def do_rename(self):
         sel = self.tree.selection()
@@ -382,6 +575,36 @@ class App(tk.Tk):
     def do_sync(self):
         self.log(f"--- sync {time.strftime('%Y-%m-%d %H:%M:%S')} ---")
         self._run_bg(lambda: core.sync_all(log=self.log), done=self.refresh_tree)
+
+    def do_conflicts(self):
+        self.log("Checking for divergent saves (local vs cloud)...")
+
+        def run():
+            cfg = core.load_config()
+            divs = core.scan_divergences(cfg, log=self.log)
+            self.after(0, lambda: self._show_conflicts(divs))
+
+        self._run_bg(run)
+
+    def _show_conflicts(self, divergences: dict[str, dict]):
+        if not divergences:
+            self.log("No divergence detected — local and cloud are consistent.", "ok")
+            return
+        self.log(f"⚠ {len(divergences)} folder(s) have diverged saves.", "warn")
+        ConflictDialog(self, divergences, on_resolve=self._on_conflict_resolve)
+
+    def _on_conflict_resolve(self, key: str, keep: str):
+        self.log(f"Resolving [{key}]: keeping {keep}...")
+
+        def run():
+            cfg = core.load_config()
+            folder = next((f for f in cfg.get("folders", []) if f.get("key") == key), None)
+            if folder is None:
+                self.log(f"ERROR: folder {key} not found", "error")
+                return
+            core.resolve_divergence(cfg, folder, keep, log=self.log)
+
+        self._run_bg(run, done=self.refresh_tree)
 
     def do_status(self):
         self.log("--- status (dry-run) ---")
