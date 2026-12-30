@@ -119,9 +119,16 @@ no external API). Read this before changing it:
 - `build_game_map(cfg)` — {normalized exe name: folder key}. Candidates come from
   `game_exe_candidates(path)` (meaningful path components; generic dirs, the user
   name, digit/hex appids skipped), `_steam_install_exes(path)` (top-level exes of the
-  Steam install dir containing the folder; uninstallers/redists skipped) and the manual
-  `game_exe` folder field (wins over auto candidates). `_norm_exe` normalizes names
-  ("Stardew Valley.exe" -> "stardewvalley").
+  Steam install dir containing the folder; uninstallers/redists skipped),
+  `scan_game_exes(cfg)` (top-level exes of each game subfolder inside the
+  user-configured `game_roots`, e.g. C:\Games — read-only, bounded at 200 dirs/root
+  and 64 exes/dir, cached 300 s because GameWatcher rebuilds the map every poll;
+  `ttl=0` bypasses the cache) linked via `_root_exes_for_folder` (containment:
+  folder inside <root>/<Game>; or name: exact or substring, min 5 chars), and the
+  manual `game_exe` folder field (wins over auto candidates). `_norm_exe` normalizes
+  names ("Stardew Valley.exe" -> "stardewvalley"). `configured_game_roots` skips
+  blank/missing entries; `add_game_root` / `remove_game_root` manage the list
+  (add validates the directory exists).
 - `running_processes()` — normalized exe names of running processes: `tasklist /FO CSV`
   (hidden, `_NO_WINDOW`) on Windows, `ps -axo comm=` on macOS, `/proc/<pid>/exe` on
   Linux. The parsers (`_parse_tasklist_csv`, `_parse_ps_comm`) are pure functions.
@@ -136,10 +143,14 @@ no external API). Read this before changing it:
   change-triggered sync and excluded from periodic `sync_all(skip=...)`, so no sync
   catches a save mid-write.
 - Config: `game_watch` (default on), `game_toast` (default on), `game_poll_sec` (2),
+  `game_roots` (game install folders scanned for exes, e.g. `["C:\\Games"]`),
   per-folder `game_exe` (GUI 🎮 Game exe… / CLI `game-exe`; inspect with `games`).
-- GUI: `Toast` (always-on-top, top-right, auto-dismiss ~6 s) + `GameExeDialog`;
-  CLI: `games`, `game-exe`. Tests: `tests/test_gamewatch.py` (fake process lists,
-  injected cfg, tmp dirs — never the real config or real processes).
+- GUI: `Toast` (always-on-top, top-right, auto-dismiss ~6 s) + `GameExeDialog` +
+  Settings field *Game install folders*; CLI: `games`, `game-exe`, `game-root`
+  (`scan` and `games` also print the exes found in the game roots, read-only).
+  Tests: `tests/test_gamewatch.py` (fake process lists, injected cfg, tmp dirs —
+  never the real config or real processes) and `tests/test_gameexes.py` (root scan,
+  cache, root→folder matching, add/remove root).
 
 ## Testing
 
@@ -160,6 +171,13 @@ unless the user explicitly asked. The GUI must stay responsive: long operations
 - Work on a `vibe/<topic>` branch, open a PR against `main` (see CONTRIBUTING.md).
 - GUI text uses the existing tone: short labels with an emoji (⚙ 🔎 🔄…),
   hints in gray. Tray menu: Show / Sync now / Scan for saves… / Auto-sync / Exit.
+- Main window: native menu bar (File / Edit / Tools / Help — plain-text labels,
+  `tk.Menu`, in-window on Windows/Linux with Alt mnemonics, system menu bar on
+  macOS) + a 3-button quick toolbar (🔄 Sync now / ▶ Auto-sync / ⏹ Stop) with
+  hover tooltips (`ToolbarTips`). Selection-dependent actions (Remove, Rename)
+  are greyed out in both menu entries and buttons; the Auto-sync checkbutton
+  and the Auto-sync/Stop buttons follow the watcher state. Help menu also
+  exposes the self-update check (`_check_updates_bg`, see updater.py).
 - The sync engine is `rclone bisync`; never weaken its safety flags
   (`--resilient`, `--recover`, conflict copies `*.conflictN`) — no data loss,
   ever. Deletions propagate by design; document any behavior change in README.

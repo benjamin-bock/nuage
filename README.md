@@ -74,7 +74,8 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   (~2 s), immediately fetches the latest cloud saves (so the game cannot overwrite them),
   shows a small always-on-top toast ("☁ Nuage — \<game\>: saves up to date ✓"), freezes
   change-triggered syncs while you play, and pushes your saves back when the game exits.
-  Detection is automatic (folder paths + Steam install dirs); force a specific exe with
+  Detection is automatic (folder paths + Steam install dirs + your **game install
+  folders** like `C:\Games`); force a specific exe with
   **🎮 Game exe…** or CLI `game-exe`. See the *Game detection* section below.
 - **New PC detection**: if the local folder is empty and the cloud has saves, they are downloaded first — the cloud is never wiped by an empty folder.
 - **Automatic updates**: at startup Nuage checks the [GitHub releases](https://github.com/benjamin-bock/nuage/releases)
@@ -97,7 +98,7 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   Auto-sync keeps running while minimized; *Exit* quits for real.
   Enable **Start minimized in the tray** in Settings to launch straight into the
   tray icon — no window at all (perfect together with *Launch at startup*).
-- **Rename keys** — a key is just the cloud folder name: rename it anytime (GUI **✏ Rename**
+- **Rename keys** — a key is just the cloud folder name: rename it anytime (GUI **Edit → Rename…**
   or CLI `rename <old> <new>`). The cloud folder is moved along, then a quick resync
   re-baselines the pair. Local files are never touched.
 - **Fully in the background** — no console windows ever pop up (every child process,
@@ -146,17 +147,23 @@ Linux/macOS one-liner setup: `sh setup.sh`.
 
 ### GUI
 
-| Button | Action |
+Classic **menu bar** (native on every OS — in-window on Windows/Linux with Alt
+mnemonics, system menu bar on macOS) + **3 quick-access buttons** (🔄 Sync now,
+▶ Auto-sync, ⏹ Stop — hover shows a tooltip):
+
+| Menu | Items |
 |---|---|
-| 🔎 Scan | detect save folders → tick the ones to watch (already-watched folders are hidden, incl. renamed keys and nested paths) |
-| ➕ Add… | add a folder manually |
-| ➖ Remove | stop watching a folder (cloud copy is kept) + option to never suggest it again |
-| 🔄 Sync now | bidirectional sync immediately |
-| ⚠ Conflicts | detect divergent saves (Steam Cloud-style) → pick which side to keep |
-| 👁 Status | dry-run: what would change |
-| 🧹 Clean | drop false positives / deleted paths from the watch list |
-| ▶ Auto-sync / ⏹ Stop | sync on every file change + periodic sync |
-| ⚙ Settings | cloud provider, root folder, engine, conflict policy, **sync every X** (5 min recommended), save-change delay, auto-sync on launch, sync on startup, launch at startup |
+| **File** | Add folder… (Ctrl+N) · Remove folder… (Del) · Settings… · Exit (Ctrl+Q, ⌘Q on macOS) |
+| **Edit** | Rename… (F2) · Game exe… · Clean watched list… |
+| **Tools** | Scan for saves… · Sync now (F5) · Status (dry-run) · Conflicts… · ☑ Auto-sync |
+| **Help** | Check for updates… · About Nuage |
+
+- **Scan for saves…** detects save folders → tick the ones to watch (already-watched folders are hidden, incl. renamed keys and nested paths); **Add folder…** adds one manually.
+- **Remove folder…** stops watching a folder (cloud copy is kept) + option to never suggest it again.
+- **Conflicts…** detects divergent saves (Steam Cloud-style) → pick which side to keep.
+- **Status (dry-run)** shows what would change; **Clean watched list…** drops false positives / deleted paths.
+- **Settings…**: cloud provider, root folder, engine, conflict policy, **sync every X** (5 min recommended), save-change delay, auto-sync on launch, sync on startup, launch at startup.
+- Remove/Rename are greyed out until a folder is selected; Auto-sync/Stop and the ☑ Auto-sync checkbutton follow the watcher state.
 
 On launch the app runs **one sync** (cloud → this PC) and **starts auto-sync** automatically
 (unless *Sync on startup* / *Start auto-sync when the app launches* are disabled in Settings) —
@@ -186,6 +193,7 @@ python savesync.py --cli clean                # remove false positives
 python savesync.py --cli watch                # continuous auto-sync (+ game detection)
 python savesync.py --cli games                # exe -> folder detection map + running games (read-only)
 python savesync.py --cli game-exe "<key>" [exe...]  # set/clear a folder's game executable(s)
+python savesync.py --cli game-root [--add|--remove "<path>"]  # manage game install folders (scanned for exes)
 ```
 
 ### On the other device
@@ -267,6 +275,7 @@ Config file (JSON):
 | `game_poll_sec` | process polling interval for game detection, in seconds (default `2`) |
 | `update_check` | check the GitHub releases API for a newer version at GUI startup (default `true`; the download only starts after you accept) |
 | `update_skipped` | release tag muted via *Skip this version* in the update dialog (default `""`) |
+| `game_roots` | folders where games are installed, e.g. `["C:\\Games"]` — scanned (read-only, cached 5 min) for each game's top-level exes, linked to watched folders by containment or name (default `[]`; set via Settings → *Game install folders* or CLI `game-root --add`) |
 | `folders[].game_exe` | optional manual game executable(s) for a watched folder, e.g. `["terraria.exe"]` — takes precedence over auto-detection |
 
 ## Automation
@@ -289,7 +298,9 @@ and make sure its saves are safe — with no DLL injection and no external servi
 1. **Detection** — a background thread polls running processes every `game_poll_sec`
    (default 2 s) and matches exe names against a map built from your watched folders:
    path components (`Documents\My Games\Terraria` → `terraria.exe`), top-level exes of
-   Steam install dirs, and your manual `game_exe` overrides (the "Add a program"
+   Steam install dirs, top-level exes of each game folder inside your configured
+   **game roots** (e.g. `C:\Games\Terraria\Terraria.exe`, linked to watched folders by
+   containment or name), and your manual `game_exe` overrides (the "Add a program"
    equivalent). Generic components (Documents, Steam, appids, the user name…) are skipped.
 2. **On launch** — Nuage immediately syncs that folder (fetches the latest cloud saves,
    so the game cannot overwrite newer cloud saves) and shows a small always-on-top
@@ -304,8 +315,12 @@ and make sure its saves are safe — with no DLL injection and no external servi
 
 Honest limits: detection happens ~2 s **after** the process starts (Nuage cannot
 intercept the launch itself), so the launch fetch wins the race in practice (games
-usually write saves only after their menu loads) but it is not a guarantee. If
-auto-detection misses a game (exotic exe name), set it once with **🎮 Game exe…** in the
+usually write saves only after their menu loads) but it is not a guarantee. Tell Nuage
+where your games live **once** — **⚙ Settings → Game install folders** (e.g.
+`C:\Games; D:\Jeux`) or `python savesync.py --cli game-root --add "C:\Games"` — and
+`scan` / `games` will list the exes found there (read-only; the root scan is cached
+5 min because detection polls every 2 s). If auto-detection still misses a game
+(exotic exe name, emulator saves), set it once with **🎮 Game exe…** in the
 GUI or `python savesync.py --cli game-exe "<key>" game.exe`; inspect the current map
 anytime with `python savesync.py --cli games` (read-only). Enable/disable in
 **⚙ Settings** (*Detect running games*, *Show the game confirmation toast*).
@@ -339,7 +354,7 @@ push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
 - **Will it delete my saves?** No. Deletions only propagate if *you* delete files locally.
   On a conflict (same file changed on both PCs) the newest wins and the other version is kept
   as `*.conflictN` — check with `conflicts` / the GUI.
-- **What if I played on two PCs without syncing?** Click **⚠ Conflicts** (GUI) or run
+- **What if I played on two PCs without syncing?** Open **Tools → Conflicts…** (GUI) or run
   `conflicts` (CLI): Nuage compares local vs cloud and shows both sides side by side with
   their last-modified dates — like Steam Cloud. Pick **Keep local** or **Keep cloud** and
   the losing side is renamed to a `.bak.<timestamp>` sibling (never deleted), the winning
@@ -347,7 +362,7 @@ push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
 - **Why are Fortnite / Valorant / CS not detected?** These are online-only games whose
   progress lives on publisher servers — syncing their local folders is pointless and can
   fill your quota (Fortnite replays alone can take gigabytes). Nuage skips them
-  automatically. Any other folder can be excluded permanently via **➖ Remove** →
+  automatically. Any other folder can be excluded permanently via **File → Remove folder…** →
   *"Don't suggest this folder again"*.
 - **My cloud filled up and syncs stopped.** Nuage warns at ≥ 90% usage and flags
   "insufficient storage" errors clearly. Check `quota` (CLI) or the status bar. Note:
