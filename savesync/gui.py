@@ -178,7 +178,8 @@ class SettingsDialog(tk.Toplevel):
 
         # 2: cloud root folder (free text)
         add_row(2, "Cloud root folder",
-                ttk.Entry(body, textvariable=self.remote_dir_var, width=42))
+                ttk.Entry(body, textvariable=self.remote_dir_var, width=42),
+                "name of the root folder where your save files are stored in the cloud (e.g. 'Nuage/')")
 
         # 3: engine on/off toggle
         add_row(3, "Engine",
@@ -218,7 +219,7 @@ class SettingsDialog(tk.Toplevel):
         # 8: game install folders (free text: ";"-separated paths, no fixed choices)
         add_row(8, "Game install folders",
                 ttk.Entry(body, textvariable=self.game_roots_var, width=42),
-                'where games are installed, e.g. "C:\\Games; D:\\Jeux" — scanned to auto-detect game exes')
+                'where games are installed, e.g. "C:\\Games" — scanned to auto-detect game exes')
 
         # 9+: boolean options
         for j, (label, key, hint) in enumerate(self.BOOLS):
