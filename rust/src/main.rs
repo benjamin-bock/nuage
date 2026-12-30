@@ -1,6 +1,6 @@
 //! Nuage — Rust rewrite. Entry point and CLI dispatch.
 //!
-//! Implemented so far: `version`, `list` (read-only), `scan` (read-only),
+//! Implemented so far: `version`, `list`, `scan` (read-only), `sync`,
 //! `rclone` (debug passthrough).
 //! Everything else lands phase by phase; the Python app remains the
 //! reference and stays fully usable until parity is reached.
@@ -9,8 +9,10 @@ mod config;
 mod detect;
 mod log;
 mod rclone;
+mod sync;
 mod util;
 
+use std::collections::HashSet;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -22,6 +24,7 @@ fn main() -> ExitCode {
         }
         Some("list") => cmd_list(),
         Some("scan") => cmd_scan(),
+        Some("sync") => cmd_sync(&args[1..]),
         Some("rclone") => cmd_rclone(&args[1..]),
         _ => {
             print_usage();
@@ -80,6 +83,21 @@ fn cmd_scan() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Sync every watched folder (like the Python CLI `sync`, --dry-run
+/// supported). Wired to the real rclone + real config; not executed
+/// against the real config during development.
+fn cmd_sync(args: &[String]) -> ExitCode {
+    let dry_run = args.iter().any(|a| a == "--dry-run");
+    let mut cfg = config::load_config();
+    let env = sync::real_sync_env(&log::default_log);
+    let results = sync::sync_all(&mut cfg, dry_run, &env, &HashSet::new());
+    if results.iter().all(|r| r.ok) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 /// Debug passthrough: run the bundled rclone with the given arguments
 /// (e.g. `nuage rclone version`). Verifies the embed/extract/run chain.
 fn cmd_rclone(args: &[String]) -> ExitCode {
@@ -106,16 +124,17 @@ fn print_usage() {
     println!(
         "Nuage (Rust rewrite) — work in progress.\n\
          \n\
-         Usage: nuage <command>\n\
+         Usage: nuage <command>
          \n\
          Commands implemented so far:\n\
          \x20 version          print the version\n\
          \x20 list             list watched folders (read-only)\n\
          \x20 scan             detect save folders (read-only)\n\
+         \x20 sync [--dry-run] sync all watched folders\n\
          \x20 rclone <args...> debug: run the bundled rclone (e.g. rclone version)\n\
          \n\
-         Planned: add, remove, rename, sync, status, watch, clean, games,\n\
-         \x20 game-exe, game-root, quota, check-update...\n\
+         Planned: add, remove, rename, status, conflicts, resolve, resync,\n\
+         \x20 watch, clean, games, game-exe, game-root, quota, check-update...\n\
          The Python app (savesync.py) remains fully usable meanwhile."
     );
 }

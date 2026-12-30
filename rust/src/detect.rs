@@ -145,7 +145,7 @@ fn is_blocked(root: &Path, p: &Path) -> bool {
     })
 }
 
-fn expand_user(p: &Path) -> PathBuf {
+pub(crate) fn expand_user(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
         let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -206,7 +206,7 @@ fn dirs_of(d: &Path) -> Vec<PathBuf> {
 }
 
 /// Any file anywhere under `d` (like `any(p.is_file() for p in d.rglob("*"))`).
-fn any_file_recursive(d: &Path) -> bool {
+pub(crate) fn any_file_recursive(d: &Path) -> bool {
     let Ok((dirs, files)) = list_dir(d) else {
         return false;
     };

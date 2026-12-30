@@ -32,6 +32,9 @@ pub enum RcloneError {
     NotFound,
     Io(std::io::Error),
     Timeout,
+    /// Backend-specific error with a user-readable message (e.g. a local
+    /// sync folder that does not exist).
+    Message(String),
 }
 
 impl std::fmt::Display for RcloneError {
@@ -44,6 +47,7 @@ impl std::fmt::Display for RcloneError {
             ),
             RcloneError::Io(e) => write!(f, "rclone I/O error: {e}"),
             RcloneError::Timeout => write!(f, "rclone timed out"),
+            RcloneError::Message(m) => write!(f, "{m}"),
         }
     }
 }
