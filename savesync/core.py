@@ -37,6 +37,28 @@ BLOCK_PATTERNS = (
 # "app.tequila.launcher", which contains the blocked word "launcher")
 ALLOW_PATTERNS = ("app.tequila.launcher",)
 
+# Online-only games whose progress lives on publisher servers (native cloud
+# saves): syncing their local folders is pointless and can waste gigabytes
+# (Fortnite replays alone filled a 5 GB quota). Matched against individual
+# path components, case-insensitive. Never suggested by scan, dropped by
+# clean; a manual `add` still works but logs a warning.
+ONLINE_GAME_PATTERNS = (
+    "fortnite", "valorant", "counter-strike", "csgo", "rocket league",
+    "apex legends", "apexlegends", "overwatch", "league of legends",
+    "dota 2", "pubg", "destiny 2", "warframe", "path of exile",
+    "call of duty", "battlefield", "rainbow six", "sea of thieves",
+    "lost ark", "world of warcraft", "final fantasy xiv", "genshin",
+    "honkai", "roblox", "dayz", "dead by daylight",
+    "for honor", "ghost recon", "the division",
+)
+
+
+def _is_online_game_path(path: str | Path) -> bool:
+    """True if any path component matches an ONLINE_GAME_PATTERN."""
+    low = str(path).lower().replace("\\", "/")
+    parts = [c for c in low.split("/") if c]
+    return any(pat in comp for comp in parts for pat in ONLINE_GAME_PATTERNS)
+
 # dir names that mark a "save slot container": the parent of such dirs is the
 # folder to watch (e.g. RGG/SEGA games: ...\Steam\<appid>\save001\data.sav)
 SAVE_SLOT_RE = re.compile(
@@ -86,6 +108,7 @@ DEFAULTS = {
     "game_toast": True,            # always-on-top toast when a watched game starts/stops
     "game_poll_sec": 2,            # process polling interval for game detection (seconds)
     "folders": [],                 # [{key, path, resynced, game_exe?}]
+    "ignored_paths": [],           # folders never suggested by scan (user-ignored)
 }
 
 # Serializes sync operations within this process: two overlapping rclone
@@ -131,6 +154,7 @@ def load_config() -> dict:
             cfg.update(data)
             break
     cfg.setdefault("folders", [])
+    cfg.setdefault("ignored_paths", [])
     return cfg
 
 
@@ -379,7 +403,10 @@ def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=default_log) -
         rclone(["copy", remote, local, "--create-empty-src-dirs", *common])
         code, out = rclone(["copy", local, remote, *common])
         result.update(ok=code == 0, output=out)
-        log(f"  sync(copy)  [{key}]")
+        if code != 0:
+            _log_sync_failure(key, out, log)
+        else:
+            log(f"  sync(copy)  [{key}]")
         return result
 
     # the local backend requires the remote root to exist
@@ -397,7 +424,7 @@ def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=default_log) -
         code, out = _bisync(cfg, local, remote, resync=not dry_run, dry_run=dry_run)
         if code != 0 and not dry_run:
             result["output"] = out
-            log(f"  resync [{key}] failed:\n{out}")
+            _log_sync_failure(key, out, log)
             return result
         folder["resynced"] = True
         result["resynced"] = True
@@ -412,7 +439,7 @@ def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=default_log) -
         return result
     if code != 0:
         result["output"] = out
-        log(f"  sync [{key}] failed:\n{out}")
+        _log_sync_failure(key, out, log)
         return result
     result.update(ok=True, output=out)
     if ".conflict" in out:
@@ -442,11 +469,140 @@ def check_remote(cfg: dict, log=default_log) -> bool:
     return False
 
 
+# ------------------------------------------------------------ cloud quota ----
+#
+# A full cloud quota makes syncs fail silently-ish (rclone errors are easy to
+# miss in the log) and is the classic cause of "my saves stopped syncing".
+# Two detection layers:
+# 1. check_quota(): proactive usage reading (rclone about for real remotes,
+#    disk usage for local sync folders), cached for a few minutes.
+# 2. quota_error_in(): reactive pattern match on failed rclone output.
+
+QUOTA_ERROR_PATTERNS = (
+    "insufficient storage", "storage quota", "quota exceeded", "out of space",
+    "not enough space", "no space left", "storage full", "disk full",
+    "exceeded your storage", "upload quota", "507 insufficient",
+    "over quota", "quota limit",
+)
+
+QUOTA_WARN_PCT = 90.0  # warn when the backend is at least this full
+
+
+def quota_error_in(output: str) -> bool:
+    """True if an rclone error output looks like a full-storage failure."""
+    low = (output or "").lower()
+    return any(p in low for p in QUOTA_ERROR_PATTERNS)
+
+
+def fmt_bytes(n: float | int | None) -> str:
+    if n is None:
+        return "?"
+    n = float(n)
+    for unit, div in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3)):
+        if n >= div:
+            return f"{n / div:.1f} {unit}"
+    return f"{int(n)} B"
+
+
+def _local_backend_base(cfg: dict) -> Path | None:
+    """Local directory holding the sync root for local-style backends."""
+    remote = str(cfg.get("remote", ""))
+    try:
+        if remote in LOCAL_SYNC_REMOTES:
+            return _local_sync_base(remote)
+        if remote == "icloud":
+            return _icloud_drive()
+        if remote.startswith("local:"):
+            return Path(remote[6:]).expanduser()
+    except RcloneError:
+        return None
+    return None
+
+
+_QUOTA_CACHE: dict = {"ts": 0.0, "data": None}
+
+
+def check_quota(cfg: dict, log=default_log, max_age_sec: float = 300.0) -> dict | None:
+    """Return {'used','total','free','pct','source'} for the cloud backend.
+
+    Real rclone remotes report their cloud quota via `rclone about`;
+    local-style backends (onedrive-local, local:, icloud) report the host
+    disk usage (source='disk') — the provider's cloud quota is not readable
+    without OAuth. Returns None when the information is unavailable.
+    Cached for max_age_sec to avoid spawning rclone on every UI refresh."""
+    now = time.time()
+    if _QUOTA_CACHE["data"] is not None and now - _QUOTA_CACHE["ts"] < max_age_sec:
+        return _QUOTA_CACHE["data"]
+    data = None
+    remote = str(cfg.get("remote", ""))
+    if is_local_backend(cfg):
+        base = _local_backend_base(cfg)
+        if base is not None:
+            try:
+                usage = shutil.disk_usage(str(base))
+                data = {
+                    "used": usage.used, "total": usage.total, "free": usage.free,
+                    "pct": (usage.used / usage.total * 100.0) if usage.total else None,
+                    "source": "disk",
+                }
+            except OSError:
+                data = None
+    elif remote:
+        try:
+            code, out = rclone(["about", "--json", f"{remote}:"], timeout=60)
+            if code == 0:
+                info = json.loads(out)
+                total = info.get("total")
+                used = info.get("used")
+                free = info.get("free")
+                if used is not None:
+                    data = {
+                        "used": used, "total": total, "free": free,
+                        "pct": (used / total * 100.0) if total else None,
+                        "source": "cloud",
+                    }
+        except (RcloneError, json.JSONDecodeError, TypeError):
+            data = None
+    _QUOTA_CACHE["ts"] = now
+    _QUOTA_CACHE["data"] = data
+    return data
+
+
+def cached_quota() -> dict | None:
+    """Last quota reading without refreshing (for the GUI status bar)."""
+    return _QUOTA_CACHE["data"]
+
+
+def log_quota_warning(q: dict | None, log=default_log) -> None:
+    """Log a prominent warning when the backend is nearly full."""
+    if not q or q.get("pct") is None:
+        return
+    if q["pct"] >= QUOTA_WARN_PCT:
+        where = "cloud storage" if q["source"] == "cloud" else "disk holding the sync folder"
+        log(f"WARNING: {where} is {q['pct']:.0f}% full "
+            f"({fmt_bytes(q['used'])} / {fmt_bytes(q['total'])}). "
+            f"Syncs may fail — free space or remove large folders (online games "
+            f"with native cloud saves are skipped automatically).")
+
+
+def _log_sync_failure(key: str, out: str, log=default_log) -> None:
+    """Log a failed sync, with a clear full-storage warning when the rclone
+    error output matches a quota pattern (the classic silent sync-stopper)."""
+    log(f"  sync [{key}] failed:\n{out}")
+    if quota_error_in(out):
+        log(f"  [{key}] WARNING: this looks like a FULL STORAGE error. Free space "
+            f"in your cloud (or on the disk holding the sync folder) and retry. "
+            f"Run 'clean' to drop online-game folders automatically.")
+
+
 def is_folder_junk(f: dict) -> bool:
-    """Folder to drop from watching: missing, or a false positive (blocklist, app/rclone config)."""
+    """Folder to drop from watching: missing, false positive (blocklist,
+    app/rclone config), or an online-only game with native cloud saves."""
     p = Path(f.get("path", ""))
     if not p.is_dir():
         return True
+    if _is_online_game_path(p):
+        return True  # progress lives on publisher servers; syncing is pointless
     low = str(p).lower()
     if _is_allowed(low):
         return False  # known-good app data dir (e.g. Tequila) despite block words
@@ -491,6 +647,12 @@ def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log,
         return []
     if not check_remote(cfg, log):
         return []
+    if not dry_run:
+        # proactive full-storage warning before syncs start failing
+        try:
+            log_quota_warning(check_quota(cfg, log=log), log=log)
+        except Exception:
+            pass  # quota info is best-effort, never block a sync for it
     results = []
     for f in folders:
         results.append(sync_one(cfg, f, dry_run=dry_run, log=log))
@@ -533,6 +695,261 @@ def force_resync(cfg: dict | None = None, key: str | None = None, log=default_lo
             f["resynced"] = False
     save_config(cfg)
     return sync_all(cfg, log=log)
+
+
+# --------------------------------------------------- divergence (Steam Cloud-style) ----
+#
+# Steam Cloud shows both saves side by side when they diverge (played on two
+# PCs without syncing) and lets the user pick which one to keep. We do the
+# same: compare local vs remote file listings, and when BOTH sides changed
+# independently, surface the newest modification date of each side so the
+# user can choose.
+
+
+def _rel_dir_blocked(rel: str) -> bool:
+    """True if any DIRECTORY component of a relative path is junk (BLOCK_PATTERNS).
+
+    Used to filter remote listings the same way _local_file_state prunes
+    directories during the walk, so both sides are compared identically.
+    `rel` uses forward slashes (rclone convention). The filename itself is
+    never blocked — only directory components are."""
+    parts = rel.replace("\\", "/").split("/")[:-1]  # exclude the filename
+    for part in parts:
+        low = part.lower()
+        if any(b in low for b in BLOCK_PATTERNS) and not _is_allowed(low):
+            return True
+    return False
+
+
+def _local_file_state(path: str) -> dict[str, dict]:
+    """{relpath: {"size": int, "mtime": float}} for every file under `path`.
+
+    Relative paths use forward slashes (Path.as_posix) to match rclone's
+    lsjson output — mixing '\\' and '/' would make the two sides never
+    intersect on Windows and flag permanent false divergences."""
+    state: dict[str, dict] = {}
+    base = Path(path)
+    if not base.is_dir():
+        return state
+    for cur, dirs, files in os.walk(base):
+        dirs[:] = [
+            dn for dn in dirs
+            if not any(b in dn.lower() for b in BLOCK_PATTERNS) or _is_allowed(dn)
+        ]
+        for fn in files:
+            p = Path(cur) / fn
+            try:
+                st = p.stat()
+                rel = p.relative_to(base).as_posix()
+                state[rel] = {"size": st.st_size, "mtime": st.st_mtime}
+            except OSError:
+                pass
+    return state
+
+
+def _remote_file_state(cfg: dict, key: str) -> dict[str, dict]:
+    """{relpath: {"size": int, "mtime": float}} for every file in the cloud folder.
+
+    Paths are normalized to forward slashes and junk directories are filtered
+    with the same BLOCK_PATTERNS rule as _local_file_state, so both sides are
+    directly comparable."""
+    remote = remote_spec(cfg, key)
+    code, out = rclone(["lsjson", "-R", "--files-only", remote])
+    if code != 0:
+        return {}
+    state: dict[str, dict] = {}
+    try:
+        for entry in json.loads(out):
+            if not isinstance(entry, dict) or entry.get("IsDir"):
+                continue
+            name = str(entry.get("Path", "")).replace("\\", "/")
+            if not name or _rel_dir_blocked(name):
+                continue
+            mtime = 0.0
+            raw = entry.get("ModTime", "")
+            if raw:
+                try:
+                    from datetime import datetime, timezone
+                    mtime = datetime.fromisoformat(
+                        raw.replace("Z", "+00:00")
+                    ).timestamp()
+                except (ValueError, OSError):
+                    pass
+            state[name] = {"size": entry.get("Size", 0), "mtime": mtime}
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return state
+
+
+def _summarize_state(state: dict[str, dict]) -> dict:
+    """Human-readable summary of a file listing: newest mtime, count, size."""
+    if not state:
+        return {"latest_mtime": 0.0, "file_count": 0, "total_size": 0, "files": []}
+    latest = max(s["mtime"] for s in state.values())
+    return {
+        "latest_mtime": latest,
+        "file_count": len(state),
+        "total_size": sum(s["size"] for s in state.values()),
+        "files": sorted(state.keys()),
+    }
+
+
+def detect_divergence(cfg: dict, folder: dict) -> dict | None:
+    """Detect whether local and cloud saves have diverged (both sides changed).
+
+    Returns None when in sync or when only one side is ahead (normal sync case).
+    Returns a dict with both sides' state when divergent:
+      {key, path, local: summary, remote: summary,
+       conflicting_files: [...], local_only: [...], remote_only: [...]}
+    """
+    local = _local_file_state(folder["path"])
+    remote = _remote_file_state(cfg, folder["key"])
+
+    if not local or not remote:
+        return None  # one side empty -> not a conflict, just needs a sync
+
+    local_keys = set(local)
+    remote_keys = set(remote)
+    common = local_keys & remote_keys
+    local_only = sorted(local_keys - remote_keys)
+    remote_only = sorted(remote_keys - local_keys)
+
+    # same relative path but different content on each side
+    conflicting = []
+    for rel in sorted(common):
+        l, r = local[rel], remote[rel]
+        if l["size"] != r["size"] or abs(l["mtime"] - r["mtime"]) > 2.0:
+            conflicting.append(rel)
+
+    # Divergence = both sides have changes the other doesn't have.
+    # - conflicting files (same name, different content on both sides), OR
+    # - each side has unique files (both added different saves)
+    # One side being a strict superset of the other is NOT a divergence:
+    # that's just "one side ahead", a normal sync will resolve it.
+    if not conflicting and not (local_only and remote_only):
+        return None
+
+    return {
+        "key": folder["key"],
+        "path": folder["path"],
+        "local": _summarize_state(local),
+        "remote": _summarize_state(remote),
+        "conflicting_files": conflicting,
+        "local_only": local_only,
+        "remote_only": remote_only,
+    }
+
+
+def scan_divergences(cfg: dict | None = None, log=default_log) -> dict[str, dict]:
+    """Check every watched folder for divergence. Returns {key: divergence_info}."""
+    cfg = cfg or load_config()
+    found: dict[str, dict] = {}
+    for f in cfg.get("folders", []):
+        if not f.get("path") or not f.get("resynced"):
+            continue
+        try:
+            d = detect_divergence(cfg, f)
+        except Exception as e:
+            log(f"  divergence check failed [{f.get('key')}]: {e}")
+            continue
+        if d:
+            found[f["key"]] = d
+            log(f"  ⚠ divergence [{f['key']}]: "
+                f"local {d['local']['file_count']}f vs cloud {d['remote']['file_count']}f")
+    return found
+
+
+def resolve_divergence(cfg: dict, folder: dict, keep: str, log=default_log) -> dict:
+    """Resolve a divergence by keeping one side and replacing the other.
+
+    keep="local":  local wins  -> cloud folder is renamed to a backup,
+                   then local is copied to the cloud location.
+    keep="remote": cloud wins  -> local folder is renamed to a backup,
+                   then cloud is copied to the local location.
+
+    Approach: rename the losing side to a timestamped backup (nothing is
+    ever deleted), then copy the winning side into the now-empty location.
+    This avoids relying on rclone sync's diff algorithm, which can silently
+    no-op on folders containing symlinks or OneDrive placeholder files.
+    After the copy, a bisync --resync rebuilds the baseline.
+    """
+    if keep not in ("local", "remote"):
+        raise ValueError(f"keep must be 'local' or 'remote', got {keep!r}")
+    key = folder["key"]
+    local = folder["path"]
+    remote = remote_spec(cfg, key)
+    result = {"key": key, "ok": False, "kept": keep, "output": "", "backup": ""}
+
+    with _sync_lock:
+        ts = int(time.time())
+        if keep == "local":
+            winner, loser = local, remote
+            winner_name, loser_name = "LOCAL", "CLOUD"
+        else:
+            winner, loser = remote, local
+            winner_name, loser_name = "CLOUD", "LOCAL"
+
+        log(f"  [{key}] keeping {winner_name}, backing up {loser_name}...")
+
+        # Step 1: rename the losing side to a timestamped backup.
+        # For local paths use os.rename; for cloud remotes use rclone move.
+        loser_path = Path(loser)
+        backup_path = loser_path.parent / f"{loser_path.name}.bak.{ts}"
+        loser_is_local = not _is_cloud_url(loser)
+
+        if loser_is_local:
+            if loser_path.exists():
+                try:
+                    loser_path.rename(backup_path)
+                    log(f"  [{key}] {loser_name} backed up to: {backup_path}")
+                    result["backup"] = str(backup_path)
+                except OSError as e:
+                    result["output"] = str(e)
+                    log(f"  [{key}] cannot rename {loser_name} (files in use?): {e}")
+                    log(f"  [{key}] close the game and try again.")
+                    return result
+        else:
+            code, out = rclone(["move", loser, str(backup_path), "--stats", "0"])
+            if code != 0:
+                result["output"] = out
+                log(f"  [{key}] cloud backup failed:\n{out}")
+                return result
+            log(f"  [{key}] {loser_name} backed up to: {backup_path}")
+            result["backup"] = str(backup_path)
+
+        # Step 2: copy the winning side into the now-empty location.
+        log(f"  [{key}] copying {winner_name} into place...")
+        code, out = rclone(["copy", winner, loser,
+                            "--create-empty-src-dirs", "--stats", "0"])
+        if code != 0:
+            result["output"] = out
+            log(f"  [{key}] copy failed:\n{out}")
+            log(f"  [{key}] your data is safe in: {result['backup']}")
+            return result
+
+        # Step 3: rebuild the bisync baseline from the now-identical pair.
+        folder["resynced"] = False
+        save_config(cfg)
+        code, out = _bisync(cfg, local, remote, resync=True)
+        if code != 0:
+            result["output"] = out
+            log(f"  [{key}] resync failed:\n{out}")
+            return result
+        folder["resynced"] = True
+        save_config(cfg)
+        result.update(ok=True, output=out)
+        log(f"  [{key}] resolved: kept {keep}, resync done")
+    return result
+
+
+def _is_cloud_url(path: str) -> bool:
+    """True if the path is an rclone remote URL (e.g. 'onedrive:dir/file').
+
+    A Windows local path like 'C:\\...' has a drive letter followed by ':\\'
+    — that is NOT a cloud URL. A cloud URL has the form 'remote:path'."""
+    if len(path) >= 3 and path[1] == ":" and path[2] in ("\\", "/"):
+        return False  # Windows drive letter: C:\ or C:/
+    return ":" in path
 
 
 # -------------------------------------------------------------- detection ---
@@ -961,7 +1378,18 @@ def scan(cfg: dict | None = None, log=default_log) -> list[tuple[Path, Path]]:
         if any(rp != other and other in rp.parents for _, _, other in out):
             continue
         final.append((root, p))
-    return final
+    # filter online-only games (native cloud saves, pointless to sync) and
+    # user-ignored paths so they are never suggested again
+    kept = []
+    for root, p in final:
+        if _is_online_game_path(p):
+            log(f"  skipped (online game, native cloud save): {p}")
+            continue
+        if _is_ignored(p, cfg):
+            log(f"  skipped (ignored by user): {p}")
+            continue
+        kept.append((root, p))
+    return kept
 
 
 # Keys become cloud folder names AND part of rclone bisync's work-file names
@@ -987,11 +1415,59 @@ def key_for(path: str | Path, root: str | Path | None = None) -> str:
     return key
 
 
+def _norm_path(p: str | Path) -> str:
+    """Normalized path for comparisons: resolved, forward slashes, lowercase."""
+    try:
+        return str(Path(p).expanduser().resolve()).replace("\\", "/").lower()
+    except OSError:
+        return str(p).replace("\\", "/").lower()
+
+
+def _is_ignored(path: str | Path, cfg: dict) -> bool:
+    """True if `path` equals or sits inside a user-ignored folder."""
+    np = _norm_path(path)
+    for ig in cfg.get("ignored_paths", []) or []:
+        nig = _norm_path(ig)
+        if np == nig or np.startswith(nig.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def ignore_path(path: str, cfg: dict | None = None, log=default_log) -> dict:
+    """Add a folder to ignored_paths: scan will never suggest it again."""
+    cfg = cfg or load_config()
+    full = _norm_path(path)
+    ignored = cfg.setdefault("ignored_paths", [])
+    if not any(_norm_path(p) == full for p in ignored):
+        ignored.append(str(Path(path).expanduser().resolve()))
+        save_config(cfg)
+        log(f"Ignored in future scans: {path}")
+    return cfg
+
+
+def unignore_path(path: str, cfg: dict | None = None, log=default_log) -> dict:
+    cfg = cfg or load_config()
+    full = _norm_path(path)
+    ignored = cfg.setdefault("ignored_paths", [])
+    kept = [p for p in ignored if _norm_path(p) != full]
+    if len(kept) != len(ignored):
+        cfg["ignored_paths"] = kept
+        save_config(cfg)
+        log(f"No longer ignored: {path}")
+    return cfg
+
+
 def add_folder(path: str, cfg: dict | None = None, log=default_log) -> dict:
     cfg = cfg or load_config()
     full = str(Path(path).expanduser().resolve())
     if not Path(full).is_dir():
         raise FileNotFoundError(f"Path does not exist: {full}")
+    # an explicit manual add overrides a previous ignore
+    if _is_ignored(full, cfg):
+        unignore_path(full, cfg, log=log)
+    if _is_online_game_path(full):
+        log(f"WARNING: {full} looks like an online-only game (native cloud "
+            f"save) — syncing it is usually pointless and can waste gigabytes.")
     newp = Path(full)
     for f in cfg.get("folders", []):
         wp = f.get("path")
@@ -1018,9 +1494,17 @@ def add_folder(path: str, cfg: dict | None = None, log=default_log) -> dict:
     return cfg
 
 
-def remove_folder(key: str, cfg: dict | None = None, log=default_log) -> dict:
+def remove_folder(key: str, cfg: dict | None = None, log=default_log,
+                  ignore: bool = False) -> dict:
+    """Stop watching a folder. Cloud files are kept.
+
+    With ignore=True the local path is also added to ignored_paths so scan
+    never suggests it again."""
     cfg = cfg or load_config()
+    folder = next((f for f in cfg.get("folders", []) if f.get("key") == key), None)
     cfg["folders"] = [f for f in cfg.get("folders", []) if f.get("key") != key]
+    if ignore and folder and folder.get("path"):
+        ignore_path(folder["path"], cfg, log=log)
     save_config(cfg)
     log(f"Removed: {key}")
     return cfg
