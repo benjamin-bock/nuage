@@ -44,6 +44,12 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   stop playing), pulls cloud changes down, and runs a **periodic two-way sync every X** —
   *5 minutes by default (recommended)*, adjustable in Settings (1 min … 3 h).
   Auto-sync starts with the app, no click needed.
+- **Game detection (NVIDIA-style)**: when a watched game launches, Nuage detects its process
+  (~2 s), immediately fetches the latest cloud saves (so the game cannot overwrite them),
+  shows a small always-on-top toast ("☁ Nuage — \<game\>: saves up to date ✓"), freezes
+  change-triggered syncs while you play, and pushes your saves back when the game exits.
+  Detection is automatic (folder paths + Steam install dirs); force a specific exe with
+  **🎮 Game exe…** or CLI `game-exe`. See the *Game detection* section below.
 - **New PC detection**: if the local folder is empty and the cloud has saves, they are downloaded first — the cloud is never wiped by an empty folder.
 - **Cloud providers**: any rclone remote (OneDrive, Google Drive, Dropbox, Mega…), `icloud`,
   or a **local cloud folder** (`onedrive-local`, `gdrive-local`, `dropbox-local`) — no OAuth at all,
@@ -140,7 +146,9 @@ python savesync.py --cli status               # dry-run
 python savesync.py --cli conflicts            # list *.conflictN
 python savesync.py --cli resync ["<key>"]     # force an initial resync
 python savesync.py --cli clean                # remove false positives
-python savesync.py --cli watch                # continuous auto-sync
+python savesync.py --cli watch                # continuous auto-sync (+ game detection)
+python savesync.py --cli games                # exe -> folder detection map + running games (read-only)
+python savesync.py --cli game-exe "<key>" [exe...]  # set/clear a folder's game executable(s)
 ```
 
 ### On the other device
@@ -217,6 +225,10 @@ Config file (JSON):
 | `minimize_to_tray` | close button minimizes to the system tray instead of quitting, Windows only (default `true`) |
 | `start_minimized` | launch straight into the tray icon, no window, Windows only (default `false`; requires `minimize_to_tray`) |
 | `manifest_lookup` | opt-in Ludusavi manifest (MIT) lookup: downloads the save-location database once, then offline (default `false`) |
+| `game_watch` | detect running games: fetch saves on launch, push them on exit (default `true`) |
+| `game_toast` | show the always-on-top confirmation toast when a watched game starts/stops (default `true`) |
+| `game_poll_sec` | process polling interval for game detection, in seconds (default `2`) |
+| `folders[].game_exe` | optional manual game executable(s) for a watched folder, e.g. `["terraria.exe"]` — takes precedence over auto-detection |
 
 ## Automation
 
@@ -228,6 +240,37 @@ Config file (JSON):
 - **Linux**: `packaging/nuage.service` (systemd user unit — see the comments in the file) or
   `packaging/Nuage.desktop` for autostart.
 - **macOS**: Login Items (System Settings → General → Login Items), or tick *Launch at startup* in Settings.
+
+## 🎮 Game detection (NVIDIA-style)
+
+Like the NVIDIA App's Alt+Z overlay, Nuage can tell you **when a watched game is running**
+and make sure its saves are safe — with no DLL injection and no external service
+(stdlib only):
+
+1. **Detection** — a background thread polls running processes every `game_poll_sec`
+   (default 2 s) and matches exe names against a map built from your watched folders:
+   path components (`Documents\My Games\Terraria` → `terraria.exe`), top-level exes of
+   Steam install dirs, and your manual `game_exe` overrides (the "Add a program"
+   equivalent). Generic components (Documents, Steam, appids, the user name…) are skipped.
+2. **On launch** — Nuage immediately syncs that folder (fetches the latest cloud saves,
+   so the game cannot overwrite newer cloud saves) and shows a small always-on-top
+   **toast** in the top-right corner: `☁ Nuage — Terraria` /
+   `🔄 Fetching the latest saves…` → `✓ Saves up to date — Nuage is watching this game.
+   Have fun!` (auto-dismisses after ~6 s, click to dismiss).
+3. **While you play** — change-triggered and periodic syncs are **frozen** for that
+   folder: no sync can catch a save mid-write and create conflicts.
+4. **On exit** — the folder is synced back (your new saves go to the cloud), the toast
+   confirms `✓ Saves backed up to the cloud`, and the watcher re-baselines so the
+   session is not synced twice.
+
+Honest limits: detection happens ~2 s **after** the process starts (Nuage cannot
+intercept the launch itself), so the launch fetch wins the race in practice (games
+usually write saves only after their menu loads) but it is not a guarantee. If
+auto-detection misses a game (exotic exe name), set it once with **🎮 Game exe…** in the
+GUI or `python savesync.py --cli game-exe "<key>" game.exe`; inspect the current map
+anytime with `python savesync.py --cli games` (read-only). Enable/disable in
+**⚙ Settings** (*Detect running games*, *Show the game confirmation toast*).
+Game-session syncs use the same `sync_one` engine and safety flags as every other sync.
 
 ## Build (standalone binary)
 

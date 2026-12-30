@@ -126,17 +126,53 @@ def cmd_clean(args) -> int:
     return 0
 
 
-def cmd_watch(args) -> int:
-    w = core.Watcher()
+def cmd_game_exe(args) -> int:
+    """Set/clear the manual game executable(s) of a watched folder."""
     try:
-        if args.once:
-            core.sync_all()
-            return 0
+        core.set_game_exe(args.key, args.exe)
+    except KeyError as e:
+        print(f"ERROR: {e}")
+        return 1
+    return 0
+
+
+def cmd_games(args) -> int:
+    """Read-only: show the exe -> folder detection map and running games."""
+    cfg = core.load_config()
+    mapping = core.build_game_map(cfg)
+    procs = core.running_processes()
+    if not mapping:
+        print("No game executable mapped to a watched folder yet.")
+        print("Auto-detection uses folder paths + Steam install dirs;")
+        print("force one with: game-exe <key> <exe...>")
+        return 0
+    print("Game detection map (exe -> watched folder):")
+    for exe, key in sorted(mapping.items(), key=lambda kv: (kv[1], kv[0])):
+        running = "  <-- RUNNING" if exe in procs else ""
+        print(f"  [{key}] {exe}{running}")
+    return 0
+
+
+def cmd_watch(args) -> int:
+    if args.once:
+        core.sync_all()
+        return 0
+    cfg = core.load_config()
+    state = core.GameState()
+    w = core.Watcher(game_state=state)
+    gw = None
+    if cfg.get("game_watch", True):
+        on_start, on_stop = core.game_session_hooks(watcher_getter=lambda: w)
+        gw = core.GameWatcher(state=state, on_start=on_start, on_stop=on_stop)
+        gw.start()
+    try:
         w.start()
         while w.is_alive():
             w.join(timeout=1.0)
     except KeyboardInterrupt:
         w.stop()
+        if gw:
+            gw.stop()
         w.join(timeout=5)
     return 0
 
@@ -180,6 +216,11 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("--once", action="store_true", help="single cycle (test)")
     pw.set_defaults(func=cmd_watch)
     sub.add_parser("clean", help="remove folders that became false positives/missing").set_defaults(func=cmd_clean)
+    pge = sub.add_parser("game-exe", help="set the game executable(s) of a watched folder (none = clear)")
+    pge.add_argument("key")
+    pge.add_argument("exe", nargs="*", help="e.g. terraria.exe (comma not needed, space-separated)")
+    pge.set_defaults(func=cmd_game_exe)
+    sub.add_parser("games", help="show the exe -> folder detection map + running games").set_defaults(func=cmd_games)
     return p
 
 

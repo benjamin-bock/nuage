@@ -6,8 +6,10 @@ Legacy backup mode: "copy" engine (nothing is ever deleted).
 """
 from __future__ import annotations
 
-import json
+import csv
 import hashlib
+import io
+import json
 import os
 import platform
 import re
@@ -80,7 +82,10 @@ DEFAULTS = {
     "minimize_to_tray": True,      # close button -> system tray (Windows) instead of quitting
     "start_minimized": False,      # launch straight into the tray, no window (Windows)
     "manifest_lookup": False,      # opt-in: Ludusavi manifest (MIT) save-location database
-    "folders": [],                 # [{key, path, resynced}]
+    "game_watch": True,            # detect running games: fetch saves on launch, push on exit
+    "game_toast": True,            # always-on-top toast when a watched game starts/stops
+    "game_poll_sec": 2,            # process polling interval for game detection (seconds)
+    "folders": [],                 # [{key, path, resynced, game_exe?}]
 }
 
 # Serializes sync operations within this process: two overlapping rclone
@@ -462,15 +467,19 @@ def clean_config(cfg: dict | None = None, log=default_log) -> dict:
     return cfg
 
 
-def sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log) -> list[dict]:
-    """Sync every watched folder. Serialized: never runs concurrently with another sync."""
+def sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log,
+             skip: set[str] | None = None) -> list[dict]:
+    """Sync every watched folder. Serialized: never runs concurrently with another sync.
+    `skip`: folder keys to leave out (e.g. folders of games currently running)."""
     with _sync_lock:
-        return _sync_all(cfg, dry_run=dry_run, log=log)
+        return _sync_all(cfg, dry_run=dry_run, log=log, skip=skip)
 
 
-def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log) -> list[dict]:
+def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log,
+              skip: set[str] | None = None) -> list[dict]:
     cfg = cfg or load_config()
-    folders = [f for f in cfg.get("folders", []) if f.get("path")]
+    skip = skip or set()
+    folders = [f for f in cfg.get("folders", []) if f.get("path") and f.get("key") not in skip]
     if not folders:
         log("No folder watched. Run 'scan --auto' or 'add <path>'.")
         return []
@@ -1055,22 +1064,61 @@ def rename_folder(old_key: str, new_key: str, cfg: dict | None = None,
     return cfg
 
 
+def set_game_exe(key: str, exes: list[str], cfg: dict | None = None,
+                 log=default_log) -> dict:
+    """Set (or clear, with an empty list) the manual game executable(s) of a
+    watched folder — the 'Add a program' equivalent for game detection.
+    Auto-detection (folder paths + Steam installs) keeps working alongside."""
+    cfg = cfg or load_config()
+    folder = next((f for f in cfg.get("folders", []) if f.get("key") == key), None)
+    if folder is None:
+        raise KeyError(f"unknown key: {key}")
+    cleaned: list[str] = []
+    for exe in exes:
+        name = Path(str(exe).strip().strip('"')).name
+        if name and name.lower() not in [e.lower() for e in cleaned]:
+            cleaned.append(name)
+    if cleaned:
+        folder["game_exe"] = cleaned
+        log(f"Game exe for [{key}]: {', '.join(cleaned)}")
+    else:
+        folder.pop("game_exe", None)
+        log(f"Game exe cleared for [{key}] (auto-detection only).")
+    save_config(cfg)
+    return cfg
+
+
 # ----------------------------------------------------------------- watch ----
 
 class Watcher(threading.Thread):
     """Watches folders (mtime polling) and syncs:
     - ~debounce seconds after the last change of a folder -> sync that folder
     - every interval_sec seconds -> full sync (safety net)
+    Folders whose game is currently running (see GameState) are frozen:
+    no change-triggered sync and no periodic sync while the game writes saves.
     """
 
-    def __init__(self, log=default_log, on_sync=None):
+    def __init__(self, log=default_log, on_sync=None, game_state: "GameState | None" = None):
         super().__init__(daemon=True)
         self.log = log
         self.on_sync = on_sync or (lambda *a, **k: None)
+        self.game_state = game_state
         self._stop_event = threading.Event()
+        self._snaps: dict[str, dict] = {}
+        self._pending: dict[str, float] = {}
+        self._last_full = 0.0
+        self._state_lock = threading.Lock()
 
     def stop(self):
         self._stop_event.set()
+
+    def rebaseline(self, key: str) -> None:
+        """Forget the stored snapshot/pending state of `key`: the next poll
+        re-baselines silently instead of syncing the accumulated diff.
+        Used after a game-session sync so the same changes are not synced twice."""
+        with self._state_lock:
+            self._snaps.pop(key, None)
+            self._pending.pop(key, None)
 
     @staticmethod
     def _snapshot(folder: str) -> dict:
@@ -1092,11 +1140,48 @@ class Watcher(threading.Thread):
                     pass
         return snap
 
+    def _active_keys(self) -> set[str]:
+        return self.game_state.active_keys() if self.game_state else set()
+
+    def _poll(self, cfg: dict, now: float) -> None:
+        """One watch cycle: change detection (+ debounced sync) and periodic sync."""
+        debounce = float(cfg.get("watch_debounce_sec", 3))
+        interval = float(cfg.get("interval_sec", 300))
+        active = self._active_keys()
+        folders = [f for f in cfg.get("folders", []) if f.get("path")]
+        for f in folders:
+            key, path = f["key"], f["path"]
+            if key in active:
+                continue  # game running: freeze this folder (no snapshot, no sync)
+            snap = self._snapshot(path)
+            due = False
+            with self._state_lock:
+                if key not in self._snaps:
+                    self._snaps[key] = snap
+                    continue
+                if snap != self._snaps[key]:
+                    self._snaps[key] = snap
+                    self._pending[key] = now
+                if key in self._pending and now - self._pending[key] >= debounce:
+                    del self._pending[key]
+                    due = True
+            if due:
+                self.log(f"--- change detected [{key}] {time.strftime('%H:%M:%S')} ---")
+                try:
+                    self.on_sync(sync_one(cfg, f, log=self.log))
+                except Exception as e:
+                    self.log(f"sync error [{key}]: {e}")
+        if now - self._last_full >= interval:
+            self.log(f"--- periodic sync {time.strftime('%Y-%m-%d %H:%M:%S')} ---")
+            try:
+                for r in sync_all(cfg, log=self.log, skip=active):
+                    self.on_sync(r)
+            except Exception as e:
+                self.log(f"periodic sync error: {e}")
+            self._last_full = now
+
     def run(self):
         self.log("Watch active (Ctrl+C / Stop to quit).")
-        snaps: dict[str, dict] = {}
-        pending: dict[str, float] = {}
-        last_full = 0.0
         while not self._stop_event.is_set():
             try:
                 cfg = load_config()
@@ -1104,36 +1189,354 @@ class Watcher(threading.Thread):
                 self.log(f"config unreadable: {e}")
                 time.sleep(5)
                 continue
-            debounce = float(cfg.get("watch_debounce_sec", 3))
-            interval = float(cfg.get("interval_sec", 300))
-            now = time.time()
-            folders = [f for f in cfg.get("folders", []) if f.get("path")]
-            for f in folders:
-                key, path = f["key"], f["path"]
-                snap = self._snapshot(path)
-                if key not in snaps:
-                    snaps[key] = snap
-                    continue
-                if snap != snaps[key]:
-                    snaps[key] = snap
-                    pending[key] = now
-                if key in pending and now - pending[key] >= debounce:
-                    del pending[key]
-                    self.log(f"--- change detected [{key}] {time.strftime('%H:%M:%S')} ---")
-                    try:
-                        self.on_sync(sync_one(cfg, f, log=self.log))
-                    except Exception as e:
-                        self.log(f"sync error [{key}]: {e}")
-            if now - last_full >= interval:
-                self.log(f"--- periodic sync {time.strftime('%Y-%m-%d %H:%M:%S')} ---")
-                try:
-                    for r in sync_all(cfg, log=self.log):
-                        self.on_sync(r)
-                except Exception as e:
-                    self.log(f"periodic sync error: {e}")
-                last_full = now
+            self._poll(cfg, time.time())
             self._stop_event.wait(1.0)
         self.log("Watch stopped.")
+
+
+# ------------------------------------------------------- game detection ----
+# NVIDIA-style game detection, stdlib only (no DLL injection, no external API):
+# 1. build an exe -> watched-folder map, auto-derived from folder paths and
+#    Steam install dirs, plus a manual "game_exe" override per folder (the
+#    equivalent of NVIDIA's "Add a program");
+# 2. poll running processes every few seconds and match exe names;
+# 3. on launch: quick sync of the folder (fetch the latest cloud saves so the
+#    game cannot overwrite them) and freeze the folder in the Watcher while
+#    the game runs; on exit: sync the folder back (push the new saves).
+
+# path components that never identify a game (normalized with _norm_exe)
+_GENERIC_DIR_NAMES = {
+    "documents", "my games", "mygames", "saved games", "savedgames", "games",
+    "appdata", "local", "locallow", "roaming", "users", "public",
+    "program files", "program files (x86)", "programdata",
+    "steam", "steamapps", "common", "compatdata", "pfx", "drive_c",
+    "save", "saves", "saved", "savegames", "data", "bin", "content",
+    "profile", "profiles", "onedrive", "dropbox", "google drive", "googledrive",
+}
+
+# hex appid-style components (e.g. Tequila's "7952987a"): 8+ hex chars with at
+# least one digit — real game names like "facade" (6 chars, no digit) stay valid
+_HEX_APPID_RE = re.compile(r"(?=.*\d)[0-9a-f]{8,}$")
+
+# install-dir exes that are never the game itself (normalized)
+_NON_GAME_EXES = {
+    "unins000", "unins001", "unins002", "dxsetup", "setup", "installscript",
+    "vcredistx86", "vcredistx64", "vcredistx86", "vcredistx64",
+    "dotnetfx35", "dotnetfx48", "oalinst", "physx", "ueprereq",
+}
+
+_EXE_STRIP_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _norm_exe(name: str) -> str:
+    """Normalize an executable name for comparison: basename, lowercase,
+    without '.exe', alphanumerics only ('Stardew Valley.exe' -> 'stardewvalley')."""
+    stem = Path(str(name).strip().strip('"')).name
+    if stem.lower().endswith(".exe"):
+        stem = stem[:-4]
+    return _EXE_STRIP_RE.sub("", stem.lower())
+
+
+_GENERIC_NORMS = {_norm_exe(n) for n in _GENERIC_DIR_NAMES}
+
+
+def game_exe_candidates(path: str | Path) -> set[str]:
+    """Candidate game exe names (normalized) derived from a watched folder path:
+    each meaningful path component becomes a candidate
+    ('.../Documents/My Games/Terraria' -> {'terraria'}). Generic components
+    (Documents, Steam, the user name...) are skipped."""
+    out = set()
+    home = Path.home().name.lower()
+    for part in Path(path).parts:
+        low = part.lower()
+        if (low in _GENERIC_DIR_NAMES or low == home or part.isdigit()
+                or _HEX_APPID_RE.match(low)):
+            continue
+        norm = _norm_exe(part)
+        if not norm or len(norm) < 3 or norm in _GENERIC_NORMS:
+            continue
+        out.add(norm)
+    return out
+
+
+def _steam_install_dir(path: str | Path) -> Path | None:
+    """If `path` lives inside a Steam install dir (.../steamapps/common/<Game>/...),
+    return that install dir, else None."""
+    p = Path(path)
+    for parent in (p, *p.parents):
+        if parent.name.lower() == "common" and parent.parent.name.lower() == "steamapps":
+            try:
+                rel = p.relative_to(parent)
+            except ValueError:
+                continue
+            if rel.parts:  # p is common/<Game> itself or deeper inside it
+                return parent / rel.parts[0]
+    return None
+
+
+def _steam_install_exes(path: str | Path, listdir=None) -> set[str]:
+    """Normalized exe names at the top level of the Steam install dir containing
+    `path` (NVIDIA-style install-folder scan). Bounded; `listdir` injectable."""
+    install = _steam_install_dir(path)
+    if install is None:
+        return set()
+    if listdir is None:
+        listdir = lambda d: list(Path(d).glob("*.exe"))
+    out = set()
+    try:
+        for exe in list(listdir(install))[:64]:
+            norm = _norm_exe(getattr(exe, "name", str(exe)))
+            if norm and norm not in _NON_GAME_EXES:
+                out.add(norm)
+    except OSError:
+        pass
+    return out
+
+
+def _manual_exes(folder: dict) -> list[str]:
+    """The folder's manual 'game_exe' override as a list of raw exe names."""
+    manual = folder.get("game_exe")
+    if isinstance(manual, str):
+        manual = [manual]
+    return [str(e) for e in (manual or []) if str(e).strip()]
+
+
+def folder_game_exes(folder: dict, steam_exes=_steam_install_exes) -> set[str]:
+    """All normalized exe names identifying a watched folder's game:
+    manual 'game_exe' override + path-derived candidates + Steam install exes."""
+    out = set()
+    for exe in _manual_exes(folder):
+        norm = _norm_exe(exe)
+        if norm:
+            out.add(norm)
+    path = folder.get("path")
+    if path:
+        out |= game_exe_candidates(path)
+        out |= steam_exes(path)
+    return out
+
+
+def build_game_map(cfg: dict, steam_exes=_steam_install_exes) -> dict[str, str]:
+    """{normalized exe name: folder key} for every watched folder.
+    Manual 'game_exe' entries take precedence over auto-derived candidates;
+    on collision the first folder wins."""
+    mapping: dict[str, str] = {}
+    auto: dict[str, str] = {}
+    for f in cfg.get("folders", []):
+        if not f.get("path") or not f.get("key"):
+            continue
+        for exe in _manual_exes(f):
+            norm = _norm_exe(exe)
+            if norm:
+                mapping.setdefault(norm, f["key"])
+        for norm in folder_game_exes(f, steam_exes=steam_exes):
+            auto.setdefault(norm, f["key"])
+    for norm, key in auto.items():
+        mapping.setdefault(norm, key)
+    return mapping
+
+
+def _parse_tasklist_csv(text: str) -> set[str]:
+    """Normalized exe names from `tasklist /FO CSV /NH` output."""
+    out = set()
+    for row in csv.reader(io.StringIO(text)):
+        # image names always end with .exe; this also skips localized
+        # "INFO: No tasks..." lines and empty rows
+        if row and row[0].strip().lower().endswith(".exe"):
+            norm = _norm_exe(row[0])
+            if norm:
+                out.add(norm)
+    return out
+
+
+def _parse_ps_comm(text: str) -> set[str]:
+    """Normalized exe names from `ps -axo comm=` output (one full path per line)."""
+    out = set()
+    for line in text.splitlines():
+        norm = _norm_exe(line.strip())
+        if norm:
+            out.add(norm)
+    return out
+
+
+def running_processes() -> set[str]:
+    """Normalized exe names of all running processes (stdlib only, no visible
+    child process on Windows). Returns an empty set on failure."""
+    s = system()
+    try:
+        if s == "Windows":
+            proc = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, errors="replace", timeout=30,
+                creationflags=_NO_WINDOW,
+            )
+            return _parse_tasklist_csv(proc.stdout or "")
+        if s == "Darwin":
+            proc = subprocess.run(
+                ["ps", "-axo", "comm="],
+                capture_output=True, text=True, errors="replace", timeout=30,
+            )
+            return _parse_ps_comm(proc.stdout or "")
+        # Linux: /proc/<pid>/exe is a symlink to the full executable path
+        out = set()
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                norm = _norm_exe(os.readlink(entry / "exe"))
+            except OSError:
+                try:
+                    norm = _norm_exe((entry / "comm").read_text(errors="replace"))
+                except OSError:
+                    continue
+            if norm:
+                out.add(norm)
+        return out
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
+class GameState:
+    """Thread-safe set of watched-folder keys whose game is running right now.
+    Shared between GameWatcher (writes) and Watcher (reads: freezes folders)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._active: dict[str, str] = {}  # folder key -> exe name
+
+    def start(self, key: str, exe: str) -> None:
+        with self._lock:
+            self._active[key] = exe
+
+    def stop(self, key: str) -> None:
+        with self._lock:
+            self._active.pop(key, None)
+
+    def is_active(self, key: str) -> bool:
+        with self._lock:
+            return key in self._active
+
+    def active_keys(self) -> set[str]:
+        with self._lock:
+            return set(self._active)
+
+
+class GameWatcher(threading.Thread):
+    """Polls running processes and detects when a watched game starts/stops.
+    Detection only — syncing is wired via the on_start/on_stop callbacks
+    (see game_session_hooks). All dependencies are injectable for tests."""
+
+    def __init__(self, log=default_log, on_start=None, on_stop=None,
+                 state: GameState | None = None, cfg_loader=load_config,
+                 proc_lister=running_processes, map_builder=build_game_map):
+        super().__init__(daemon=True)
+        self.log = log
+        self.on_start = on_start or (lambda *a: None)
+        self.on_stop = on_stop or (lambda *a: None)
+        self.state = state or GameState()
+        self._cfg_loader = cfg_loader
+        self._proc_lister = proc_lister
+        self._map_builder = map_builder
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+
+    def _poll_once(self) -> dict | None:
+        """One detection cycle. Returns the config used (None on failure)."""
+        cfg = self._cfg_loader()
+        folders = {f.get("key"): f for f in cfg.get("folders", []) if f.get("path")}
+        mapping = self._map_builder(cfg)
+        procs = self._proc_lister()
+        now_active = {
+            key: exe for exe, key in mapping.items()
+            if exe in procs and key in folders
+        }
+        for key, exe in now_active.items():
+            if not self.state.is_active(key):
+                self.state.start(key, exe)
+                self.log(f"Game detected: [{key}] ({exe}) — session sync active.")
+                try:
+                    self.on_start(key, folders[key], exe)
+                except Exception as e:
+                    self.log(f"game start hook error [{key}]: {e}")
+        for key in self.state.active_keys() - set(now_active):
+            self.state.stop(key)
+            self.log(f"Game exited: [{key}] — syncing saves back.")
+            try:
+                self.on_stop(key, folders.get(key) or {"key": key, "path": ""})
+            except Exception as e:
+                self.log(f"game stop hook error [{key}]: {e}")
+        return cfg
+
+    def run(self):
+        self.log("Game detection active (watches for watched games to launch).")
+        while not self._stop_event.is_set():
+            poll = 5.0
+            try:
+                cfg = self._poll_once()
+                if cfg:
+                    poll = float(cfg.get("game_poll_sec", 2) or 2)
+            except Exception as e:
+                self.log(f"game detection error: {e}")
+            self._stop_event.wait(max(1.0, poll))
+        self.log("Game detection stopped.")
+
+
+def _default_run_bg(fn) -> None:
+    threading.Thread(target=fn, daemon=True).start()
+
+
+def game_session_hooks(cfg_loader=load_config, watcher_getter=None, log=default_log,
+                       toast=None, run_bg=None):
+    """Wire GameWatcher callbacks to real behavior:
+    - game starts -> quick sync of its folder (fetch the latest cloud saves so
+      the game does not overwrite them) + toast notifications;
+    - game exits  -> sync the folder back (push the new saves) + toast, then
+      rebaseline the Watcher so the session's changes are not synced twice.
+
+    toast(stage, game, key): stage is one of launch_sync / launch_ok /
+    launch_err / exit_sync / exit_ok / exit_err. run_bg(fn) runs fn off the
+    caller thread (default: daemon thread); both injectable for tests.
+    Returns (on_start, on_stop) for GameWatcher."""
+
+    def _game_label(folder: dict, key: str) -> str:
+        return Path(str(folder.get("path") or "")).name or key
+
+    def _sync_job(key: str, folder: dict, ok_stage: str, err_stage: str,
+                  rebaseline: bool):
+        def job():
+            game = _game_label(folder, key)
+            try:
+                result = sync_one(cfg_loader(), folder, log=log)
+            except Exception as e:
+                log(f"session sync error [{key}]: {e}")
+                if toast:
+                    toast(err_stage, game, key)
+                return
+            if toast:
+                toast(ok_stage if result.get("ok") else err_stage, game, key)
+            if rebaseline and watcher_getter:
+                w = watcher_getter()
+                if w is not None:
+                    w.rebaseline(key)
+        return job
+
+    def on_start(key: str, folder: dict, exe: str) -> None:
+        game = _game_label(folder, key)
+        log(f"[{key}] game session started ({exe}): fetching latest saves...")
+        if toast:
+            toast("launch_sync", game, key)
+        (run_bg or _default_run_bg)(_sync_job(key, folder, "launch_ok", "launch_err", False))
+
+    def on_stop(key: str, folder: dict) -> None:
+        game = _game_label(folder, key)
+        log(f"[{key}] game session ended: sending saves to the cloud...")
+        if toast:
+            toast("exit_sync", game, key)
+        (run_bg or _default_run_bg)(_sync_job(key, folder, "exit_ok", "exit_err", True))
+
+    return on_start, on_stop
 
 
 # ------------------------------------------------------------- autostart ----
