@@ -1,2 +1,2 @@
-"""Nuage - sync bidirectionnel des sauvegardes de jeux vers le cloud."""
-__version__ = "0.4.1"
+"""Nuage - bidirectional sync of PC game saves to your own cloud."""
+__version__ = "0.4.2"
