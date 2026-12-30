@@ -6,7 +6,7 @@ import re
 import threading
 import tkinter as tk
 import time
-from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, simpledialog, ttk
 
 from . import __version__
 from . import core
@@ -487,6 +487,76 @@ class RemoveDialog(tk.Toplevel):
         self.destroy()
 
 
+class ToolbarTips:
+    """Hover tooltips for the toolbar buttons.
+
+    The pointer is tracked on the whole window rather than with per-button
+    <Enter> bindings: Windows delivers no mouse events to disabled widgets,
+    so greyed-out buttons would never show their tooltip otherwise."""
+
+    def __init__(self, window: tk.Misc, delay_ms: int = 500):
+        self.window = window
+        self.delay_ms = delay_ms
+        self._texts: dict[tk.Misc, str] = {}
+        self._tip: tk.Toplevel | None = None
+        self._after_id: str | None = None
+        self._hover: tk.Misc | None = None
+        window.bind("<Motion>", self._on_motion, add="+")
+        window.bind("<Leave>", lambda _e: self.hide(), add="+")
+        window.bind("<Button-1>", lambda _e: self.hide(), add="+")
+        window.bind("<FocusOut>", lambda _e: self.hide(), add="+")
+
+    def register(self, widget: tk.Misc, text: str) -> None:
+        self._texts[widget] = text
+
+    def _on_motion(self, event: tk.Event) -> None:
+        widget = self.window.winfo_containing(event.x_root, event.y_root)
+        if widget is self._hover:
+            return
+        self.hide()
+        self._hover = widget
+        text = self._texts.get(widget)
+        if text:
+            self._after_id = self.window.after(
+                self.delay_ms, lambda: self._show(widget, text))
+
+    def _show(self, widget: tk.Misc, text: str) -> None:
+        self._after_id = None
+        if self._hover is not widget or self._tip is not None:
+            return
+        try:
+            x = widget.winfo_rootx()
+            y = widget.winfo_rooty() + widget.winfo_height() + 2
+        except tk.TclError:
+            return
+        tip = tk.Toplevel(self.window)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.wm_attributes("-topmost", True)  # stay above the main window
+        except tk.TclError:
+            pass
+        tk.Label(tip, text=text, justify="left", background="#ffffe0",
+                 relief="solid", borderwidth=1, padx=6, pady=3,
+                 wraplength=380).pack()
+        tip.wm_geometry(f"+{x}+{y}")
+        self._tip = tip
+
+    def hide(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.window.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self._hover = None
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -574,34 +644,69 @@ class App(tk.Tk):
                                "to your own cloud",
                   foreground="gray").pack(side="left")
 
-        toolbar = ttk.Frame(self)
-        toolbar.pack(fill="x", padx=6, pady=6)
+        self._setup_toolbar_style()
+        self.tips = ToolbarTips(self)
         self.btn = {}
-        for label, cmd in [
-            ("⚙ Settings", self.open_settings),
-            ("🔎 Scan", self.do_scan),
-            ("➕ Add…", self.do_add),
-            ("➖ Remove", self.do_remove),
-            ("✏ Rename", self.do_rename),
-            ("🎮 Game exe…", self.do_game_exe),
-            ("🔄 Sync now", self.do_sync),
-            ("⚠ Conflicts", self.do_conflicts),
-            ("👁 Status", self.do_status),
-            ("🧹 Clean", self.do_clean),
-            ("▶ Auto-sync", self.do_start_watch),
-            ("⏹ Stop", self.do_stop_watch),
-            ("ℹ About", self.open_about),
-        ]:
-            b = ttk.Button(toolbar, text=label, command=cmd)
-            b.pack(side="left", padx=2)
-            self.btn[label] = b
+        # two rows of grouped buttons: sync & automation on top,
+        # watched-folder management and app actions below
+        toolbar_rows = [
+            [
+                [("sync", "🔄 Sync now",
+                  "Run a two-way sync now (pull + push)", self.do_sync),
+                 ("conflicts", "⚠ Conflicts",
+                  "Find saves that changed on both sides; pick which version to keep",
+                  self.do_conflicts),
+                 ("status", "👁 Status",
+                  "Dry-run: show what a sync would change, without touching anything",
+                  self.do_status)],
+                [("watch_start", "▶ Auto-sync",
+                  "Start auto-sync: watch the save folders + periodic sync",
+                  self.do_start_watch),
+                 ("watch_stop", "⏹ Stop",
+                  "Stop auto-sync (watching + periodic sync)", self.do_stop_watch)],
+            ],
+            [
+                [("scan", "🔎 Scan",
+                  "Detect save folders on this PC, then pick which ones to watch",
+                  self.do_scan),
+                 ("add", "➕ Add…",
+                  "Manually choose a save folder to watch", self.do_add),
+                 ("remove", "➖ Remove",
+                  "Stop watching the selected folder (cloud files are kept)",
+                  self.do_remove),
+                 ("rename", "✏ Rename",
+                  "Rename the selected folder's key (the cloud folder is moved too)",
+                  self.do_rename),
+                 ("game_exe", "🎮 Game exe…",
+                  "Set each folder's game .exe to guarantee launch/exit detection",
+                  self.do_game_exe),
+                 ("clean", "🧹 Clean",
+                  "Drop dead entries: deleted paths, online games, false positives",
+                  self.do_clean)],
+                [("settings", "⚙ Settings",
+                  "Cloud provider, sync period, autostart, tray…", self.open_settings),
+                 ("about", "ℹ About",
+                  "About Nuage: version, license, links", self.open_about)],
+            ],
+        ]
+        for groups in toolbar_rows:
+            row = ttk.Frame(self)
+            row.pack(fill="x", padx=6, pady=2)
+            for gi, group in enumerate(groups):
+                if gi:
+                    ttk.Separator(row, orient="vertical").pack(
+                        side="left", fill="y", padx=8, pady=3)
+                for key, label, tip, cmd in group:
+                    b = ttk.Button(row, text=label, command=cmd, style="Tool.TButton")
+                    b.pack(side="left", padx=2)
+                    self.btn[key] = b
+                    self.tips.register(b, tip)
 
         paned = ttk.PanedWindow(self, orient="vertical")
         paned.pack(fill="both", expand=True, padx=6, pady=4)
 
-        top = ttk.Frame(paned)
+        top = ttk.LabelFrame(paned, text="📁 Watched folders")
         paned.add(top, weight=3)
-        ttk.Label(top, text="Watched folders:").pack(anchor="w")
         cols = ("key", "path", "state")
         self.tree = ttk.Treeview(top, columns=cols, show="headings", selectmode="browse")
         for c, w in (("key", 200), ("path", 560), ("state", 90)):
@@ -609,21 +714,41 @@ class App(tk.Tk):
             self.tree.column(c, width=w)
         yscroll = ttk.Scrollbar(top, command=self.tree.yview)
         self.tree.configure(yscrollcommand=yscroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        yscroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
+        yscroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_button_states())
 
-        bottom = ttk.Frame(paned)
+        bottom = ttk.LabelFrame(paned, text="📜 Log")
         paned.add(bottom, weight=2)
-        ttk.Label(bottom, text="Log:").pack(anchor="w")
         self.log_text = scrolledtext.ScrolledText(bottom, height=12, state="disabled",
                                                   wrap="word", font=("Consolas", 9))
-        self.log_text.pack(fill="both", expand=True)
+        self.log_text.pack(fill="both", expand=True, padx=4, pady=4)
         self.log_text.tag_config("error", foreground="#cc3333")
         self.log_text.tag_config("warn", foreground="#cc8800")
         self.log_text.tag_config("ok", foreground="#228833")
 
-        self.status = ttk.Label(self, text="", anchor="w")
-        self.status.pack(fill="x", padx=6, pady=2)
+        self.status = ttk.Label(self, text="", anchor="w", relief="sunken")
+        self.status.pack(fill="x", padx=6, pady=(2, 6))
+
+        self._update_button_states()
+
+    def _setup_toolbar_style(self):
+        """Roomier toolbar buttons: default font +2 pt and more padding,
+        so the emoji icons are big enough to read at a glance."""
+        default = tkfont.nametofont("TkDefaultFont")
+        size = int(default.cget("size"))
+        size = size - 2 if size < 0 else size + 2  # negative sizes are pixels
+        self._tool_font = tkfont.Font(family=default.cget("family"), size=size)
+        ttk.Style(self).configure("Tool.TButton", font=self._tool_font, padding=(10, 5))
+
+    def _update_button_states(self):
+        """Grey out actions that need a selected folder or a running watcher."""
+        has_sel = bool(self.tree.selection())
+        for key in ("remove", "rename"):
+            self.btn[key].configure(state="normal" if has_sel else "disabled")
+        watching = bool(self.watcher and self.watcher.is_alive())
+        self.btn["watch_start"].configure(state="disabled" if watching else "normal")
+        self.btn["watch_stop"].configure(state="normal" if watching else "disabled")
 
     def _set_status(self):
         r = self.cfg.get("remote", "?")
@@ -642,6 +767,7 @@ class App(tk.Tk):
             text=f"Cloud: {r}:{rd}   |   engine: {self.cfg.get('engine')}   |   "
                  f"{n} folder(s)   |   {auto} (every {mins} min){quota_txt}   |   "
                  f"config: {core.config_path()}")
+        self._update_button_states()
 
     def log(self, msg: str, tag: str | None = None):
         self.msgq.put((msg, tag))
