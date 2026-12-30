@@ -64,7 +64,8 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 - **Optional save-location database** (off by default): the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest)
   (MIT license) maps ~54k games to their save folders. Enable *Use online save database* in
   Settings — it downloads ~18 MB **once** (cached 7 days), then works fully offline; suggestions
-  are matched from your installed Steam app ids and emulator folders. Local heuristics remain
+  are matched from your installed Steam app ids, emulator folders, and **Heroic Games Launcher**
+  games (including saves inside Wine/Proton prefixes on Linux). Local heuristics remain
   the fallback for anything the manifest doesn't know (repacks, emulators).
 - **Auto-sync (background)**: pushes to the cloud ~3 s after your saves change (e.g. when you
   stop playing), pulls cloud changes down, and runs a **periodic two-way sync every X** —
@@ -417,6 +418,24 @@ that's the point of the MIT license. 💙
 
 When you create the repo, add these **topics** so gamers can find it:
 `game-saves`, `cloud-sync`, `rclone`, `bisync`, `steam`, `steam-deck`, `proton`, `self-hosted`, `gaming`, `backup`
+
+## Credits & Acknowledgments
+
+Nuage stands on the shoulders of these projects:
+
+- **[Ludusavi](https://github.com/mtkennerly/ludusavi)** by [Mike Kennerly](https://github.com/mtkennerly) —
+  the optional save-location database (`manifest_lookup`, off by default) uses the
+  [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest) (MIT license),
+  a community-maintained mapping of ~54k PC games to their save folder locations,
+  sourced from [PCGamingWiki](https://www.pcgamingwiki.com/). Nuage reads this data
+  to suggest save folders for installed games (Steam, emulators, and Heroic Games
+  Launcher including Wine/Proton prefixes). The sync engine itself is entirely Nuage's
+  own (rclone bisync) — Ludusavi the application is not bundled or called.
+- **[rclone](https://rclone.org/)** — the sync engine. Nuage bundles the rclone binary
+  and drives `rclone bisync` for true bidirectional cloud sync.
+- **[Heroic Games Launcher](https://heroicgameslauncher.com/)** — Nuage reads Heroic's
+  local `GamesConfig/*.json` (read-only) to detect installed games and their Wine/Proton
+  prefixes. Heroic itself is not bundled or modified.
 
 ## License
 
