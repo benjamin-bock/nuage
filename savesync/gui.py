@@ -56,11 +56,15 @@ class SettingsDialog(tk.Toplevel):
             ("rclone compare", "compare", "e.g. size,modtime"),
             ("Save-change sync delay (s)", "watch_debounce_sec",
              "push ~3 s after saves change (e.g. when you stop playing)"),
+            ("Game install folders", "game_roots",
+             'where games are installed, e.g. "C:\\Games; D:\\Jeux" — scanned to auto-detect game exes'),
         ]
         self.vars = {}
         for i, (label, key, hint) in enumerate(rows):
             ttk.Label(self, text=label).grid(row=i, column=0, sticky="w", padx=8, pady=4)
-            v = tk.StringVar(value=str(self.cfg.get(key, "")))
+            disp = ("; ".join(self.cfg.get("game_roots") or [])
+                    if key == "game_roots" else str(self.cfg.get(key, "")))
+            v = tk.StringVar(value=disp)
             ttk.Entry(self, textvariable=v, width=42).grid(row=i, column=1, padx=8, pady=4)
             if hint:
                 ttk.Label(self, text=hint, foreground="gray").grid(row=i, column=2, sticky="w", padx=4)
@@ -118,6 +122,9 @@ class SettingsDialog(tk.Toplevel):
             val = v.get().strip()
             if key == "watch_debounce_sec":
                 val = int(val) if val else core.DEFAULTS[key]
+            elif key == "game_roots":
+                self.cfg[key] = [r.strip() for r in val.split(";") if r.strip()]
+                continue
             self.cfg[key] = val
         self.cfg["interval_sec"] = _period_minutes(self.period_var.get()) * 60
         for key, v in self.bvars.items():
@@ -252,9 +259,9 @@ class GameExeDialog(tk.Toplevel):
         ttk.Entry(bottom, textvariable=self.exe_var, width=38).pack(side="left", padx=6)
         ttk.Button(bottom, text="Save", command=self._save).pack(side="left")
         ttk.Button(bottom, text="Clear", command=self._clear).pack(side="left", padx=4)
-        ttk.Label(self, text="Examples: terraria.exe, stardew valley.exe — "
-                             "see also: CLI 'games' to inspect the detection map").pack(
-            anchor="w", padx=8, pady=(0, 8))
+        ttk.Label(self, text="Examples: terraria.exe, stardew valley.exe — auto-detection also "
+                             "scans your game roots (Settings) and Steam installs; "
+                             "CLI: games / game-root").pack(anchor="w", padx=8, pady=(0, 8))
         self.refresh()
 
     def refresh(self):

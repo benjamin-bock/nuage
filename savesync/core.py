@@ -109,6 +109,7 @@ DEFAULTS = {
     "game_watch": True,            # detect running games: fetch saves on launch, push on exit
     "game_toast": True,            # always-on-top toast when a watched game starts/stops
     "game_poll_sec": 2,            # process polling interval for game detection (seconds)
+    "game_roots": [],              # folders where games are installed (e.g. "C:\\Games"): scanned for game exes
     "folders": [],                 # [{key, path, resynced, game_exe?}]
     "ignored_paths": [],           # folders never suggested by scan (user-ignored)
 }
@@ -1794,6 +1795,7 @@ _NON_GAME_EXES = {
     "unins000", "unins001", "unins002", "dxsetup", "setup", "installscript",
     "vcredistx86", "vcredistx64", "vcredistx86", "vcredistx64",
     "dotnetfx35", "dotnetfx48", "oalinst", "physx", "ueprereq",
+    "unitycrashhandler64", "unitycrashhandler32", "languageselector",
 }
 
 _EXE_STRIP_RE = re.compile(r"[^a-z0-9]+")
@@ -1887,10 +1889,145 @@ def folder_game_exes(folder: dict, steam_exes=_steam_install_exes) -> set[str]:
     return out
 
 
-def build_game_map(cfg: dict, steam_exes=_steam_install_exes) -> dict[str, str]:
+def configured_game_roots(cfg: dict) -> list[Path]:
+    """Existing directories from the user-configured "game_roots" list
+    (folders where games are installed, e.g. C:\\Games). Deduplicated,
+    case-insensitive; missing folders are skipped."""
+    roots: list[Path] = []
+    for raw in cfg.get("game_roots", []) or []:
+        if not str(raw).strip():
+            continue  # blank entry — Path("") would mean the current directory
+        try:
+            p = Path(str(raw)).expanduser()
+        except TypeError:
+            continue
+        if p.is_dir() and not any(str(p).lower() == str(q).lower() for q in roots):
+            roots.append(p)
+    return roots
+
+
+# Cache for scan_game_exes: GameWatcher rebuilds the map on every poll
+# (~2 s), and walking game roots must not happen that often.
+_GAME_EXE_SCAN_CACHE: dict = {"key": None, "ts": 0.0, "result": {}}
+
+
+def scan_game_exes(cfg: dict, roots: list[Path] | None = None, listdir=None,
+                   ttl: float = 300.0) -> dict[str, dict]:
+    """Scan the user-configured game roots for game executables: the top-level
+    *.exe of each game subfolder (e.g. C:\\Games\\Terraria\\Terraria.exe).
+    Read-only and bounded (<= 200 game dirs per root, <= 64 exes per dir);
+    uninstallers/redists are skipped. Returns
+    {normalized game dir name: {"dir": str, "exes": [raw exe names]}}.
+    Results are cached for `ttl` seconds; pass ttl=0 to bypass (tests)."""
+    roots = roots if roots is not None else configured_game_roots(cfg)
+    key = tuple(str(r).lower() for r in roots)
+    now = time.time()
+    if (ttl > 0 and _GAME_EXE_SCAN_CACHE["key"] == key
+            and now - _GAME_EXE_SCAN_CACHE["ts"] < ttl):
+        return _GAME_EXE_SCAN_CACHE["result"]
+    if listdir is None:
+        listdir = lambda d: list(Path(d).iterdir())
+    index: dict[str, dict] = {}
+    for root in roots:
+        try:
+            game_dirs = [Path(d) for d in listdir(root) if Path(d).is_dir()][:200]
+        except OSError:
+            continue
+        for gd in game_dirs:
+            gname = _norm_exe(gd.name)
+            if not gname or gname in _GENERIC_NORMS:
+                continue
+            try:
+                exes = [Path(p).name for p in listdir(gd)
+                        if Path(p).suffix.lower() == ".exe"][:64]
+            except OSError:
+                continue
+            exes = [e for e in exes
+                    if _norm_exe(e) and _norm_exe(e) not in _NON_GAME_EXES]
+            if exes:
+                index.setdefault(gname, {"dir": str(gd), "exes": exes})
+    if ttl > 0:
+        _GAME_EXE_SCAN_CACHE.update(key=key, ts=now, result=index)
+    return index
+
+
+def _root_exes_for_folder(folder: dict, index: dict[str, dict]) -> set[str]:
+    """Normalized exes from scanned game roots belonging to this watched
+    folder, matched by containment (folder inside <root>/<Game>) or by name
+    (the game dir name equals — or contains / is contained in, min 5 chars —
+    a meaningful component of the folder path)."""
+    out: set[str] = set()
+    path = folder.get("path")
+    if not path or not index:
+        return out
+    low = str(path).lower().rstrip("\\/")
+    comps = game_exe_candidates(path)
+
+    def name_match(gname: str) -> bool:
+        if gname in comps:
+            return True
+        # substring either way, but only for names long enough to be
+        # unambiguous ("yakuza6" in "yakuza6thesongoflife" yes; "sega" no)
+        return any(min(len(c), len(gname)) >= 5 and (c in gname or gname in c)
+                   for c in comps)
+
+    for gname, info in index.items():
+        exes = {_norm_exe(e) for e in info.get("exes", [])}
+        exes.discard("")
+        if not exes:
+            continue
+        gdir = str(info.get("dir", "")).lower().rstrip("\\/")
+        if gdir and (low == gdir or low.startswith(gdir + "\\")
+                     or low.startswith(gdir + "/")):
+            out |= exes  # watched folder lives inside the game install dir
+        elif name_match(gname):
+            out |= exes  # same game: e.g. C:\\Games\\Terraria <-> ...\\My Games\\Terraria
+    return out
+
+
+def add_game_root(path: str, cfg: dict | None = None, log=default_log) -> dict:
+    """Add a folder where games are installed (scanned for game exes)."""
+    cfg = cfg or load_config()
+    p = Path(path).expanduser()
+    if not p.is_dir():
+        raise FileNotFoundError(f"not a directory: {p}")
+    full = str(p.resolve())
+    roots = cfg.setdefault("game_roots", [])
+    if any(str(Path(r).expanduser()).lower() == full.lower() for r in roots):
+        log(f"Game root already configured: {full}")
+        return cfg
+    roots.append(full)
+    save_config(cfg)
+    log(f"Game root added: {full} (scanned for game exes)")
+    return cfg
+
+
+def remove_game_root(path: str, cfg: dict | None = None, log=default_log) -> dict:
+    """Remove a game root from the config."""
+    cfg = cfg or load_config()
+    full = str(Path(path).expanduser().resolve()).lower()
+    before = list(cfg.get("game_roots", []) or [])
+    cfg["game_roots"] = [
+        r for r in before
+        if str(Path(r).expanduser().resolve()).lower() != full
+    ]
+    save_config(cfg)
+    if len(cfg["game_roots"]) != len(before):
+        log(f"Game root removed: {path}")
+    else:
+        log(f"Game root not configured: {path}")
+    return cfg
+
+
+def build_game_map(cfg: dict, steam_exes=_steam_install_exes,
+                   root_index: dict[str, dict] | None = None) -> dict[str, str]:
     """{normalized exe name: folder key} for every watched folder.
-    Manual 'game_exe' entries take precedence over auto-derived candidates;
-    on collision the first folder wins."""
+    Candidates: manual 'game_exe' (wins), path components, Steam install exes,
+    and exes scanned from the user's game roots (matched by containment or
+    name). On collision the first folder wins. `root_index` is injectable
+    (defaults to a cached scan_game_exes(cfg))."""
+    if root_index is None:
+        root_index = scan_game_exes(cfg)
     mapping: dict[str, str] = {}
     auto: dict[str, str] = {}
     for f in cfg.get("folders", []):
@@ -1900,7 +2037,9 @@ def build_game_map(cfg: dict, steam_exes=_steam_install_exes) -> dict[str, str]:
             norm = _norm_exe(exe)
             if norm:
                 mapping.setdefault(norm, f["key"])
-        for norm in folder_game_exes(f, steam_exes=steam_exes):
+        cands = folder_game_exes(f, steam_exes=steam_exes)
+        cands |= _root_exes_for_folder(f, root_index)
+        for norm in cands:
             auto.setdefault(norm, f["key"])
     for norm, key in auto.items():
         mapping.setdefault(norm, key)
