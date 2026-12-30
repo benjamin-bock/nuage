@@ -6,7 +6,7 @@ import re
 import threading
 import tkinter as tk
 import time
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
 from . import core
 from . import tray
@@ -86,6 +86,10 @@ class SettingsDialog(tk.Toplevel):
              "Windows: Startup folder / Linux: autostart / macOS: Login Items"),
             ("Minimize to tray on close (Windows)", "minimize_to_tray",
              "taskbar ^ icon; Exit in its menu quits for real"),
+            ("Start minimized in the tray (Windows)", "start_minimized",
+             "no window on launch — just the tray icon (requires minimize to tray)"),
+            ("Use online save database (Ludusavi manifest)", "manifest_lookup",
+             "MIT database of save locations; downloads ~18 MB once, then offline"),
         ]
         self.bvars = {}
         for j, (label, key, hint) in enumerate(bools):
@@ -163,6 +167,9 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         if tray.available() and self.cfg.get("minimize_to_tray", True):
             self._init_tray()
+            if self.tray is not None and self.cfg.get("start_minimized", False):
+                # straight to the tray icon, no window (sync still runs below)
+                self.after(100, self.withdraw)
         if self.cfg.get("sync_on_start", True):
             self.after(600, self.do_sync)
         if self.cfg.get("auto_sync_on_start", True):
@@ -189,6 +196,7 @@ class App(tk.Tk):
             ("🔎 Scan", self.do_scan),
             ("➕ Add…", self.do_add),
             ("➖ Remove", self.do_remove),
+            ("✏ Rename", self.do_rename),
             ("🔄 Sync now", self.do_sync),
             ("👁 Status", self.do_status),
             ("🧹 Clean", self.do_clean),
@@ -241,6 +249,7 @@ class App(tk.Tk):
 
     def log(self, msg: str, tag: str | None = None):
         self.msgq.put((msg, tag))
+        core.app_log(msg)  # persistent file: visible even in tray mode
 
     def _drain_queue(self):
         try:
@@ -305,7 +314,12 @@ class App(tk.Tk):
 
     def do_scan(self):
         self.log("Scanning for save folders...")
-        found = core.scan()
+        def run():
+            found = core.scan()
+            self.after(0, lambda: self._show_scan_results(found))
+        self._run_bg(run)
+
+    def _show_scan_results(self, found):
         if not found:
             self.log("Nothing detected. Add a folder manually (➕).")
             return
@@ -338,6 +352,32 @@ class App(tk.Tk):
                                  "(files already in the cloud are kept)"):
             core.remove_folder(key, log=lambda m: self.log(m))
             self.refresh_tree()
+
+    def do_rename(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        old_key = sel[0]
+        new_key = simpledialog.askstring(
+            "Rename key",
+            f"New name for [{old_key}] (max {core.MAX_KEY_LEN} chars):\n"
+            "The cloud folder is moved too; a resync will follow.",
+            initialvalue=old_key, parent=self)
+        if new_key is None:
+            return
+        new_key = new_key.strip()
+        if not new_key or new_key == old_key:
+            return
+        if len(new_key) > core.MAX_KEY_LEN:
+            messagebox.showerror("Rename failed",
+                                 f"Key too long (max {core.MAX_KEY_LEN} chars).")
+            return
+        if any(f.get("key") == new_key for f in self.cfg.get("folders", [])):
+            messagebox.showerror("Rename failed", f"Key already in use: {new_key}")
+            return
+        self.log(f"Renaming [{old_key}] -> [{new_key}]...")
+        self._run_bg(lambda: core.rename_folder(old_key, new_key, log=self.log),
+                     done=self.refresh_tree)
 
     def do_sync(self):
         self.log(f"--- sync {time.strftime('%Y-%m-%d %H:%M:%S')} ---")
@@ -387,6 +427,7 @@ class App(tk.Tk):
                 tooltip=self._tray_tooltip(),
                 on_show=self._restore_from_tray,
                 on_sync=self.do_sync,
+                on_scan=self.do_scan,
                 on_toggle_auto=self._toggle_auto_from_tray,
                 on_exit=self._quit,
                 is_auto_on=lambda: bool(self.watcher and self.watcher.is_alive()),

@@ -7,6 +7,7 @@ Legacy backup mode: "copy" engine (nothing is ever deleted).
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import platform
 import re
@@ -20,14 +21,43 @@ from pathlib import Path
 
 APP_NAME = "savesync"
 
-SAVE_EXTS = {".sav", ".save", ".savegame", ".sg", ".zsav", ".ess", ".dsv", ".sav2"}
+SAVE_EXTS = {".sav", ".save", ".savegame", ".sg", ".zsav", ".ess", ".dsv", ".sav2",
+             ".plr", ".wld"}  # .plr/.wld: Terraria players/worlds (Documents\My Games\Terraria)
 # LocalLow (Unity/Chromium games): saves are often .dat/.bin (e.g. Hollow Knight Silksong)
 LOCALLOW_EXTS = SAVE_EXTS | {".dat", ".bin"}
 # folders NEVER suggested (known false positives): dir name or path component
 BLOCK_PATTERNS = (
     "crashreport", "crashdumps", "launcher", "editor", "unsaved", "rclone",
-    "savesync", "telemetry", "cache", "logs", "temp",
+    "savesync", "telemetry", "cache", "logs", "temp", "dump", "sentry",
 )
+# paths containing one of these are NEVER treated as junk, even if they also
+# match a BLOCK_PATTERN (e.g. the Tequila launcher's data dir is named
+# "app.tequila.launcher", which contains the blocked word "launcher")
+ALLOW_PATTERNS = ("app.tequila.launcher",)
+
+# dir names that mark a "save slot container": the parent of such dirs is the
+# folder to watch (e.g. RGG/SEGA games: ...\Steam\<appid>\save001\data.sav)
+SAVE_SLOT_RE = re.compile(
+    r"^(save|savegame|savegames|savedata|save_data|savefiles|save_files|"
+    r"gamesave|gamesaves|user_saves)[\w-]*\d+$|"
+    r"^(save|savegame|savegames|savedata|save_data|savefiles|save_files|"
+    r"gamesave|gamesaves|user_saves)$",
+    re.IGNORECASE,
+)
+
+# file names that look like saves: stem starts with "save" (save.jkr, save001...)
+# or ends with "save"/"saves" right after a word char (cryptidsave.jkr,
+# profile_save...). Mid-name tokens do NOT count: "session_save_retry.py" or
+# "Tip.CompareBody.Save.package" are software files, not saves.
+_SAVE_STEM_RE = re.compile(r"^save|[a-z0-9_]saves?$", re.IGNORECASE)
+
+
+def _is_save_filename(fn: str, exts: set[str]) -> bool:
+    """True if the file name looks like a save file (extension or stem rule)."""
+    p = Path(fn)
+    if p.suffix.lower() in exts:
+        return True
+    return bool(_SAVE_STEM_RE.search(p.stem.lower()))
 
 # a dir with one of these names inside a game-install folder IS the save folder
 # (e.g. Steam install of Yakuza/RGG games: <Game>/data/save)
@@ -48,6 +78,8 @@ DEFAULTS = {
     "auto_sync_on_start": True,    # watch mode on as soon as the GUI launches
     "autostart": False,            # launch the app at login (see set_autostart)
     "minimize_to_tray": True,      # close button -> system tray (Windows) instead of quitting
+    "start_minimized": False,      # launch straight into the tray, no window (Windows)
+    "manifest_lookup": False,      # opt-in: Ludusavi manifest (MIT) save-location database
     "folders": [],                 # [{key, path, resynced}]
 }
 
@@ -82,19 +114,65 @@ def config_path() -> Path:
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
     p = config_path()
-    if p.exists():
+    # fall back to the .bak backup when the main file is corrupt/half-written
+    for cand in (p, p.parent / (p.name + ".bak")):
+        if not cand.exists():
+            continue
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                cfg.update(data)
+            data = json.loads(cand.read_text(encoding="utf-8"))
         except Exception:
-            pass
+            continue
+        if isinstance(data, dict):
+            cfg.update(data)
+            break
     cfg.setdefault("folders", [])
     return cfg
 
 
 def save_config(cfg: dict) -> None:
-    config_path().write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    """Write the config atomically (tmp + os.replace), keeping the previous
+    version as config.json.bak so a crash never loses the watched-folder list."""
+    p = config_path()
+    try:
+        if p.exists():
+            shutil.copyfile(p, p.parent / (p.name + ".bak"))
+    except OSError:
+        pass
+    tmp = p.parent / (p.name + ".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+# ---------------------------------------------------------------- logging ----
+# Persistent log file: in tray mode the GUI log pane is invisible, so errors
+# must also land on disk. Rotated at ~2 MB (nuage.log -> nuage.log.1).
+
+_log_lock = threading.Lock()
+LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
+def log_path() -> Path:
+    return config_dir() / "nuage.log"
+
+
+def app_log(msg: str) -> None:
+    """Append a timestamped line to the persistent log. Never raises."""
+    try:
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n"
+        with _log_lock:
+            p = log_path()
+            if p.exists() and p.stat().st_size > LOG_MAX_BYTES:
+                p.replace(p.parent / (p.name + ".1"))
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception:
+        pass
+
+
+def default_log(msg: str) -> None:
+    """Default log sink: console + persistent file."""
+    print(msg)
+    app_log(msg)
 
 
 # ---------------------------------------------------------------- assets ----
@@ -152,6 +230,14 @@ class RcloneError(RuntimeError):
     pass
 
 
+# Windows: spawn child processes (rclone, powershell) WITHOUT a console window.
+# The app runs windowed (pythonw / packaged exe); without this flag Windows
+# allocates a visible console for every child -> terminal pop-ups on each sync.
+_NO_WINDOW = (
+    getattr(subprocess, "CREATE_NO_WINDOW", 0) if platform.system() == "Windows" else 0
+)
+
+
 def rclone(args: list[str], timeout: int = 900) -> tuple[int, str]:
     exe = find_rclone()
     if not exe:
@@ -167,7 +253,8 @@ def rclone(args: list[str], timeout: int = 900) -> tuple[int, str]:
     except OSError:
         pass
     proc = subprocess.run(
-        [exe, *args], capture_output=True, text=True, errors="replace", timeout=timeout
+        [exe, *args], capture_output=True, text=True, errors="replace", timeout=timeout,
+        creationflags=_NO_WINDOW,
     )
     out = (proc.stdout or "") + (proc.stderr or "")
     lines = [ln for ln in out.splitlines() if "not found - using defaults" not in ln and ln.strip()]
@@ -259,13 +346,13 @@ def _bisync(cfg: dict, local: str, remote: str, resync: bool = False,
     return code, out
 
 
-def sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict:
+def sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=default_log) -> dict:
     """Sync one watched folder. Serialized: never runs concurrently with another sync."""
     with _sync_lock:
         return _sync_one(cfg, folder, dry_run=dry_run, log=log)
 
 
-def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict:
+def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=default_log) -> dict:
     local = folder["path"]
     key = folder["key"]
     remote = remote_spec(cfg, key)
@@ -324,7 +411,7 @@ def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict
     return result
 
 
-def check_remote(cfg: dict, log=print) -> bool:
+def check_remote(cfg: dict, log=default_log) -> bool:
     """Check that the rclone remote exists (clear message instead of cryptic errors)."""
     remote = str(cfg.get("remote", ""))
     if is_local_backend(cfg):
@@ -350,6 +437,8 @@ def is_folder_junk(f: dict) -> bool:
     if not p.is_dir():
         return True
     low = str(p).lower()
+    if _is_allowed(low):
+        return False  # known-good app data dir (e.g. Tequila) despite block words
     if any(b in low for b in BLOCK_PATTERNS):
         return True
     rp = p.resolve()
@@ -358,7 +447,7 @@ def is_folder_junk(f: dict) -> bool:
     return False
 
 
-def clean_config(cfg: dict | None = None, log=print) -> dict:
+def clean_config(cfg: dict | None = None, log=default_log) -> dict:
     """Remove folders that became useless (false positives, deleted paths)."""
     cfg = cfg or load_config()
     folders = [f for f in cfg.get("folders", []) if f.get("path")]
@@ -373,13 +462,13 @@ def clean_config(cfg: dict | None = None, log=print) -> dict:
     return cfg
 
 
-def sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list[dict]:
+def sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log) -> list[dict]:
     """Sync every watched folder. Serialized: never runs concurrently with another sync."""
     with _sync_lock:
         return _sync_all(cfg, dry_run=dry_run, log=log)
 
 
-def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list[dict]:
+def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log) -> list[dict]:
     cfg = cfg or load_config()
     folders = [f for f in cfg.get("folders", []) if f.get("path")]
     if not folders:
@@ -395,7 +484,7 @@ def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list
     return results
 
 
-def list_conflicts(cfg: dict | None = None, log=print) -> dict:
+def list_conflicts(cfg: dict | None = None, log=default_log) -> dict:
     cfg = cfg or load_config()
     found = {}
     for f in cfg.get("folders", []):
@@ -422,7 +511,7 @@ def list_conflicts(cfg: dict | None = None, log=print) -> dict:
     return found
 
 
-def force_resync(cfg: dict | None = None, key: str | None = None, log=print) -> list[dict]:
+def force_resync(cfg: dict | None = None, key: str | None = None, log=default_log) -> list[dict]:
     cfg = cfg or load_config()
     for f in cfg.get("folders", []):
         if key is None or f.get("key") == key:
@@ -435,6 +524,37 @@ def force_resync(cfg: dict | None = None, key: str | None = None, log=print) -> 
 
 def _xdg(env: str, default: Path) -> Path:
     return Path(os.environ.get(env, str(default)))
+
+
+def _is_allowed(name_or_path: str) -> bool:
+    """True if the name/path matches an ALLOW_PATTERN (never treated as junk)."""
+    low = name_or_path.lower()
+    return any(a in low for a in ALLOW_PATTERNS)
+
+
+def _windows_known_folder(value_name: str) -> Path | None:
+    """Resolved Windows known folder from the registry (HKCU User Shell Folders).
+
+    Handles folder redirection: Documents is often moved to OneDrive, in which
+    case ~/Documents is NOT the real folder (e.g. Terraria saves then live in
+    OneDrive\\Documents\\My Games\\Terraria). Returns None when unavailable."""
+    if system() != "Windows":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as k:
+            raw = winreg.QueryValueEx(k, value_name)[0]
+        p = Path(os.path.expandvars(str(raw)))
+        return p if p.is_dir() else None
+    except OSError:
+        return None
+
+# known-folder registry value names
+_KF_DOCUMENTS = "Personal"
+_KF_SAVED_GAMES = "{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}"
 
 
 def scan_roots(cfg: dict | None = None) -> list[Path]:
@@ -459,6 +579,16 @@ def scan_roots(cfg: dict | None = None) -> list[Path]:
         add(home / "Saved Games")
         add(home / "Documents" / "Saved Games")
         add(home / "Documents" / "My Games")
+        # Known folders from the registry: Documents is frequently redirected
+        # (OneDrive, custom drive...) — the resolved path is the real one.
+        docs = _windows_known_folder(_KF_DOCUMENTS)
+        if docs:
+            add(docs)                 # games that save directly in Documents
+            add(docs / "My Games")     # e.g. OneDrive\Documents\My Games\Terraria
+            add(docs / "Saved Games")
+        saved_games = _windows_known_folder(_KF_SAVED_GAMES)
+        if saved_games:
+            add(saved_games)
         # PUBLIC Documents: games & Steam emulators (CODEX...) keep saves there
         if os.environ.get("PUBLIC"):
             add(Path(os.environ["PUBLIC"]) / "Documents")
@@ -538,12 +668,18 @@ def steam_libraries() -> list[Path]:
 
 def install_roots(cfg: dict | None = None) -> list[Path]:
     """Game-install folders to scan (Steam libraries): some games keep their
-    saves inside the install folder itself (e.g. <Game>/data/save)."""
+    saves inside the install folder itself (e.g. <Game>/data/save).
+    Extra non-Steam install folders can be listed in "extra_install_roots"."""
     roots = []
     for lib in steam_libraries():
         common = lib / "steamapps" / "common"
         if common.is_dir() and not any(str(common).lower() == str(r).lower() for r in roots):
             roots.append(common)
+    if cfg:
+        for p in cfg.get("extra_install_roots", []) or []:
+            p = Path(p).expanduser()
+            if p.is_dir() and not any(str(p).lower() == str(r).lower() for r in roots):
+                roots.append(p)
     return roots
 
 
@@ -575,6 +711,34 @@ def _emu_save_roots() -> list[tuple[Path, Path]]:
                         break
                 except OSError:
                     pass
+    return found
+
+
+def _tequila_save_roots(appdata: Path | None = None) -> list[tuple[Path, Path]]:
+    """Tequila launcher (open source) save folders:
+    %APPDATA%\\app.tequila.launcher\\data\\<appid>\\saves\\...
+    Save files there have opaque names (0, 1, blobs, manifest...) and sit very
+    deep, so generic heuristics can never find them — dedicated detector.
+    `appdata` is injectable for tests."""
+    if appdata is None:
+        if system() != "Windows":
+            return []
+        appdata = Path(os.environ.get("APPDATA", ""))
+    data = Path(appdata) / "app.tequila.launcher" / "data"
+    if not data.is_dir():
+        return []
+    found = []
+    try:
+        appids = [a for a in data.iterdir() if a.is_dir()]
+    except OSError:
+        return []
+    for appid in appids:
+        saves = appid / "saves"
+        try:
+            if saves.is_dir() and any(p.is_file() for p in saves.rglob("*")):
+                found.append((data, saves))
+        except OSError:
+            pass
     return found
 
 
@@ -616,17 +780,67 @@ def looks_like_save_dir(d: Path, exts: set[str] = SAVE_EXTS,
             # prune: max depth + blocked dirs
             dirs[:] = [] if depth >= max_depth else [
                 dn for dn in dirs
-                if not any(b in dn.lower() for b in BLOCK_PATTERNS)
+                if not any(b in dn.lower() for b in BLOCK_PATTERNS) or _is_allowed(dn)
             ]
             for fn in files:
                 seen += 1
-                if Path(fn).suffix.lower() in exts or "save" in fn.lower():
+                if _is_save_filename(fn, exts):
                     return True
                 if seen >= max_files:
                     return False
     except OSError:
         return False
     return False
+
+
+def _suggest_save_dir(d: Path, exts: set[str] = SAVE_EXTS,
+                      max_depth: int = 3, max_files: int = 150) -> Path | None:
+    """Walk `d` top-down (bounded) and return the most specific folder that
+    actually holds the saves, or None. Shallowest signal wins; at each directory:
+
+    1. a subdir named like a save slot (save001, save-02...) that contains files
+       -> `d`'s child is a slot container: return the current dir (e.g. RGG/SEGA
+       games: ...\\Steam\\<appid>\\save001\\data.sav -> watch ...\\Steam\\<appid>).
+    2. a direct file with a save extension / "save" in its name -> return the
+       current dir; if that dir is itself a slot dir, return its parent instead
+       (all slots + system data belong together).
+
+    Blocked subdirs (cache, logs, dump...) are never descended into."""
+    try:
+        if "save" in d.name.lower():
+            return d
+        base = str(d)
+        seen = 0
+        for cur, dirs, files in os.walk(d):
+            depth = cur[len(base):].count(os.sep)
+            if depth > max_depth:
+                dirs[:] = []
+                continue
+            curp = Path(cur)
+            kept = []
+            for dn in dirs:
+                low = dn.lower()
+                blocked = any(b in low for b in BLOCK_PATTERNS) and not _is_allowed(dn)
+                if not blocked:
+                    kept.append(dn)
+                if not blocked and depth <= max_depth and SAVE_SLOT_RE.match(dn):
+                    try:
+                        if any(p.is_file() for p in (curp / dn).iterdir()):
+                            return curp
+                    except OSError:
+                        pass
+            dirs[:] = kept if depth < max_depth else []
+            for fn in files:
+                seen += 1
+                if _is_save_filename(fn, exts):
+                    if SAVE_SLOT_RE.match(curp.name):
+                        return curp.parent
+                    return curp
+                if seen >= max_files:
+                    return None
+    except OSError:
+        return None
+    return None
 
 
 def _is_blocked(root: Path, p: Path) -> bool:
@@ -639,7 +853,7 @@ def _is_blocked(root: Path, p: Path) -> bool:
     return any(b in part for part in parts for b in BLOCK_PATTERNS)
 
 
-def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
+def scan(cfg: dict | None = None, log=default_log) -> list[tuple[Path, Path]]:
     """Returns [(root, detected_folder), ...] (depth 2 under each root)."""
     cfg = cfg if cfg is not None else load_config()
     found = []
@@ -656,20 +870,26 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
             if looks_like_save_dir(c, exts, max_depth=0):
                 found.append((root, c))
                 continue
-            # 2) else grandchildren (per-game granularity: Studio\Game),
-            #    looking for saves up to 2 levels inside them
+            # 2) else grandchildren (per-game granularity: Studio\Game), each
+            #    suggested at the most specific folder that holds its saves
             matched_gc = []
             try:
-                for g in c.iterdir():
-                    if g.is_dir() and not _is_blocked(root, g) and looks_like_save_dir(g, exts, max_depth=2):
-                        matched_gc.append(g)
+                grandchildren = [g for g in c.iterdir() if g.is_dir()]
             except OSError:
-                pass
+                grandchildren = []
+            for g in grandchildren:
+                if _is_blocked(root, g):
+                    continue
+                sug = _suggest_save_dir(g, exts)
+                if sug is not None:
+                    matched_gc.append(sug)
             if matched_gc:
                 found.extend((root, g) for g in matched_gc)
+                continue
             # 3) else the child recursively (saves nested directly under the child)
-            elif looks_like_save_dir(c, exts, max_depth=2):
-                found.append((root, c))
+            sug = _suggest_save_dir(c, exts)
+            if sug is not None:
+                found.append((root, sug))
     # game-install folders (Steam libraries): saves live inside the game dir
     # (e.g. Yakuza/RGG: <Game>/data/save) -> suggest the save folder itself
     for root in install_roots(cfg):
@@ -698,6 +918,15 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
                 level = nxt
     # Steam-emulator saves (CODEX/SmartSteamEmu-style installs)
     found.extend(_emu_save_roots())
+    # Tequila launcher saves (%APPDATA%\app.tequila.launcher\data\<appid>\saves)
+    found.extend(_tequila_save_roots())
+    # optional save-location database (Ludusavi manifest, MIT) — opt-in
+    if cfg.get("manifest_lookup"):
+        try:
+            from . import manifest
+            found.extend(manifest.suggest(cfg, log=log))
+        except Exception as e:
+            log(f"manifest lookup failed (continuing without it): {e}")
     # dedupe + exclude our own config dir (its name contains "save")
     conf = config_dir().resolve()
     seen = set()
@@ -708,8 +937,22 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
             continue
         if str(rp) not in seen:
             seen.add(str(rp))
-            out.append((root, p))
-    return out
+            out.append((root, p, rp))
+    # drop folders nested inside another detected folder (avoid double-sync):
+    # keep the superset (e.g. the whole emulator <appid> folder rather than
+    # only its \remote subfolder)
+    final = []
+    for root, p, rp in out:
+        if any(rp != other and other in rp.parents for _, _, other in out):
+            continue
+        final.append((root, p))
+    return final
+
+
+# Keys become cloud folder names AND part of rclone bisync's work-file names
+# (sanitized path1 + ".." + sanitized path2 under %LOCALAPPDATA%\rclone\bisync).
+# Windows rejects file names beyond ~260 chars, so keys must stay short.
+MAX_KEY_LEN = 48
 
 
 def key_for(path: str | Path, root: str | Path | None = None) -> str:
@@ -721,17 +964,38 @@ def key_for(path: str | Path, root: str | Path | None = None) -> str:
             path.parent,
         )
     rel = os.path.relpath(str(path), str(root))
-    return re.sub(r'[\\/:*?"<>|]', "_", rel)
+    key = re.sub(r'[\\/:*?"<>|]', "_", rel)
+    if len(key) > MAX_KEY_LEN:
+        # readable prefix + hash of the full key: short, unique, filesystem-safe
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
+        key = key[: MAX_KEY_LEN - 9].rstrip("_") + "_" + digest
+    return key
 
 
-def add_folder(path: str, cfg: dict | None = None, log=print) -> dict:
+def add_folder(path: str, cfg: dict | None = None, log=default_log) -> dict:
     cfg = cfg or load_config()
     full = str(Path(path).expanduser().resolve())
     if not Path(full).is_dir():
         raise FileNotFoundError(f"Path does not exist: {full}")
-    if any(f.get("path") == full for f in cfg.get("folders", [])):
-        log(f"Already watched: {full}")
-        return cfg
+    newp = Path(full)
+    for f in cfg.get("folders", []):
+        wp = f.get("path")
+        if not wp:
+            continue
+        if wp == full:
+            log(f"Already watched: {full}")
+            return cfg
+        # never watch nested folders: they would sync the same files twice
+        try:
+            w = Path(wp).resolve()
+            if w in newp.parents:
+                log(f"Skipped: inside already-watched [{f.get('key')}] {wp}")
+                return cfg
+            if newp in w.parents:
+                log(f"Skipped: already covers watched [{f.get('key')}] {wp}")
+                return cfg
+        except OSError:
+            pass
     key = key_for(full)
     cfg.setdefault("folders", []).append({"key": key, "path": full, "resynced": False})
     save_config(cfg)
@@ -739,11 +1003,55 @@ def add_folder(path: str, cfg: dict | None = None, log=print) -> dict:
     return cfg
 
 
-def remove_folder(key: str, cfg: dict | None = None, log=print) -> dict:
+def remove_folder(key: str, cfg: dict | None = None, log=default_log) -> dict:
     cfg = cfg or load_config()
     cfg["folders"] = [f for f in cfg.get("folders", []) if f.get("key") != key]
     save_config(cfg)
     log(f"Removed: {key}")
+    return cfg
+
+
+KEY_INVALID_RE = re.compile(r'[\\/:*?"<>|]')
+
+
+def rename_folder(old_key: str, new_key: str, cfg: dict | None = None,
+                  log=default_log) -> dict:
+    """Rename a watched folder's key (also the cloud folder name).
+
+    The cloud folder's content is moved under the new key (rclone move) so
+    existing cloud saves stay attached, then the pair is marked for resync:
+    rclone bisync keeps its state in path-derived work files, so the new path
+    needs a fresh baseline. Local files are never touched. Raises KeyError /
+    ValueError / RcloneError and leaves the config unchanged on failure."""
+    cfg = cfg or load_config()
+    folder = next((f for f in cfg.get("folders", []) if f.get("key") == old_key), None)
+    if folder is None:
+        raise KeyError(f"unknown key: {old_key}")
+    new_key = KEY_INVALID_RE.sub("_", new_key.strip()).strip()
+    if not new_key:
+        raise ValueError("the new key is empty")
+    if len(new_key) > MAX_KEY_LEN:
+        raise ValueError(f"key too long: {len(new_key)} chars (max {MAX_KEY_LEN})")
+    if new_key == old_key:
+        log("Key unchanged.")
+        return cfg
+    if any(f.get("key") == new_key for f in cfg.get("folders", [])):
+        raise ValueError(f"key already in use: {new_key}")
+
+    old_remote = remote_spec(cfg, old_key)
+    new_remote = remote_spec(cfg, new_key)
+    code, _ = rclone(["lsf", old_remote, "--max-depth", "1"])
+    if code == 0:  # cloud folder exists -> move its content under the new key
+        log(f"Moving cloud folder: {old_remote} -> {new_remote}")
+        code, out = rclone(["move", old_remote, new_remote,
+                            "--create-empty-src-dirs", "--stats", "0"])
+        if code != 0:
+            raise RcloneError(f"cloud move failed, config unchanged:\n{out}")
+        rclone(["purge", old_remote])  # drop the now-empty old folder
+    folder["key"] = new_key
+    folder["resynced"] = False  # path-derived bisync state -> fresh baseline
+    save_config(cfg)
+    log(f"Renamed [{old_key}] -> [{new_key}] (resync pending)")
     return cfg
 
 
@@ -755,7 +1063,7 @@ class Watcher(threading.Thread):
     - every interval_sec seconds -> full sync (safety net)
     """
 
-    def __init__(self, log=print, on_sync=None):
+    def __init__(self, log=default_log, on_sync=None):
         super().__init__(daemon=True)
         self.log = log
         self.on_sync = on_sync or (lambda *a, **k: None)
@@ -770,8 +1078,14 @@ class Watcher(threading.Thread):
         base = Path(folder)
         if not base.is_dir():
             return snap
-        for p in base.rglob("*"):
-            if p.is_file():
+        for cur, dirs, files in os.walk(base):
+            # junk subdirs (cache, logs, dump...) neither watched nor synced
+            dirs[:] = [
+                dn for dn in dirs
+                if not any(b in dn.lower() for b in BLOCK_PATTERNS) or _is_allowed(dn)
+            ]
+            for fn in files:
+                p = Path(cur) / fn
                 try:
                     snap[str(p.relative_to(base))] = p.stat().st_mtime
                 except OSError:
@@ -915,7 +1229,7 @@ def _set_autostart_windows(enabled: bool, log) -> bool:
     )
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-        capture_output=True, text=True,
+        capture_output=True, text=True, creationflags=_NO_WINDOW,
     )
     if proc.returncode == 0 and new.exists():
         log(f"Added to Windows startup: {new}")
@@ -976,7 +1290,7 @@ def _set_autostart_darwin(enabled: bool, log) -> bool:
     return False
 
 
-def set_autostart(enabled: bool, log=print) -> bool:
+def set_autostart(enabled: bool, log=default_log) -> bool:
     """Register/unregister the app in the OS autostart (launch at login).
     Windows: Startup folder shortcut. Linux: ~/.config/autostart .desktop. macOS: Login Items."""
     s = system()
