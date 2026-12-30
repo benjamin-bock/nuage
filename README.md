@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="packaging/icons/logo-complete-readme.png" alt="Nuage — Cloud Save Sync" width="380">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packaging/icons/logo-complete-readme-dark.png">
+    <img src="packaging/icons/logo-complete-readme-light.png" alt="Nuage — Cloud Save Sync" width="380">
+  </picture>
 </p>
 
 # Nuage — Cloud Save Sync
