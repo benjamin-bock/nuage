@@ -21,6 +21,25 @@ use crate::util::replace_file;
 pub const APP_NAME: &str = "savesync";
 pub const CONFIG_FILE: &str = "config.json";
 
+/// Manual game executable override. The Python app writes a list, older
+/// configs may hold a single string — accept both (untagged).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GameExe {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl GameExe {
+    /// Raw exe names as a list.
+    pub fn list(&self) -> Vec<String> {
+        match self {
+            GameExe::One(s) => vec![s.clone()],
+            GameExe::Many(v) => v.clone(),
+        }
+    }
+}
+
 /// One watched folder, as stored in the "folders" list.
 /// Unknown keys are preserved (`flatten`) so config files stay
 /// forward/backward compatible with the Python app and future versions.
@@ -31,7 +50,7 @@ pub struct FolderEntry {
     pub path: String,
     pub resynced: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub game_exe: Option<String>,
+    pub game_exe: Option<GameExe>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -298,6 +317,31 @@ mod tests {
         save_config_to(&dir, &cfg).unwrap();
         let raw = fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
         assert!(raw.contains("future_field") && raw.contains("future_folder_field"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn game_exe_accepts_string_or_list() {
+        // The Python app writes game_exe as a list; older configs may hold
+        // a single string. Both must parse and roundtrip.
+        let dir = temp_dir("gameexe");
+        fs::write(
+            dir.join(CONFIG_FILE),
+            r#"{"folders": [{"key": "a", "path": "p1", "resynced": true, "game_exe": "game.exe"}, {"key": "b", "path": "p2", "resynced": false, "game_exe": ["x.exe", "y.exe"]}]}"#,
+        )
+        .unwrap();
+        let cfg = load_config_from(&dir);
+        assert_eq!(
+            cfg.folders[0].game_exe.as_ref().unwrap().list(),
+            vec!["game.exe".to_string()]
+        );
+        assert_eq!(
+            cfg.folders[1].game_exe.as_ref().unwrap().list(),
+            vec!["x.exe".to_string(), "y.exe".to_string()]
+        );
+        save_config_to(&dir, &cfg).unwrap();
+        let raw = fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
+        assert!(raw.contains("\"x.exe\"") && raw.contains("\"game.exe\""));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -154,14 +154,14 @@ fn local_backend_base(cfg: &Config) -> Option<PathBuf> {
 
 // --------------------------------------------------------- injectable env
 
-pub trait RcloneRunner {
+pub trait RcloneRunner: Send + Sync {
     fn run(&self, args: &[&str], timeout_secs: u64) -> Result<RcloneOutput, RcloneError>;
 }
 
 pub struct SyncEnv<'a> {
     pub runner: &'a dyn RcloneRunner,
-    pub save_cfg: Box<dyn Fn(&Config) -> std::io::Result<()> + 'a>,
-    pub log: Box<dyn Fn(&str) + 'a>,
+    pub save_cfg: Box<dyn Fn(&Config) -> std::io::Result<()> + Send + 'a>,
+    pub log: Box<dyn Fn(&str) + Send + 'a>,
 }
 
 pub struct RealRunner;
@@ -175,7 +175,7 @@ impl RcloneRunner for RealRunner {
 pub static REAL_RUNNER: RealRunner = RealRunner;
 
 /// Production wiring: real rclone wrapper + real config save + given log.
-pub fn real_sync_env<'a>(log: &'a dyn Fn(&str)) -> SyncEnv<'a> {
+pub fn real_sync_env<'a>(log: &'a (dyn Fn(&str) + Send + Sync)) -> SyncEnv<'a> {
     SyncEnv {
         runner: &REAL_RUNNER,
         save_cfg: Box::new(crate::config::save_config),

@@ -1,12 +1,13 @@
 //! Nuage — Rust rewrite. Entry point and CLI dispatch.
 //!
-//! Implemented so far: `version`, `list`, `scan` (read-only), `sync`,
-//! `rclone` (debug passthrough).
+//! Implemented so far: `version`, `list`, `scan`, `games` (read-only),
+//! `sync`, `rclone` (debug passthrough).
 //! Everything else lands phase by phase; the Python app remains the
 //! reference and stays fully usable until parity is reached.
 
 mod config;
 mod detect;
+mod games;
 mod log;
 mod rclone;
 mod sync;
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
         }
         Some("list") => cmd_list(),
         Some("scan") => cmd_scan(),
+        Some("games") => cmd_games(),
         Some("sync") => cmd_sync(&args[1..]),
         Some("rclone") => cmd_rclone(&args[1..]),
         _ => {
@@ -83,6 +85,73 @@ fn cmd_scan() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Read-only: show the exe -> folder detection map and running games
+/// (same output as the Python CLI `games`).
+fn cmd_games() -> ExitCode {
+    let cfg = config::load_config();
+    let mapping = games::build_game_map_real(&cfg);
+    let procs = games::running_processes();
+    if mapping.is_empty() {
+        println!("No game executable mapped to a watched folder yet.");
+        println!("Auto-detection uses folder paths + Steam install dirs;");
+        println!("force one with: game-exe <key> <exe...>");
+        return ExitCode::SUCCESS;
+    }
+    println!("Game detection map (exe -> watched folder):");
+    let mut entries: Vec<(&String, &String)> = mapping.iter().collect();
+    entries.sort_by(|a, b| (a.1, a.0).cmp(&(b.1, b.0)));
+    for (exe, key) in entries {
+        let running = if procs.contains(exe) {
+            "  <-- RUNNING"
+        } else {
+            ""
+        };
+        println!("  [{key}] {exe}{running}");
+    }
+    let roots = games::configured_game_roots(&cfg);
+    if roots.is_empty() {
+        println!(
+            "\nNo game root configured — add one to auto-detect exes: game-root --add \"C:\\Games\""
+        );
+        return ExitCode::SUCCESS;
+    }
+    let index = games::scan_game_exes(&cfg, None, &games::default_scan_listdir, 0);
+    println!("\nGame roots scanned ({}):", roots.len());
+    for r in &roots {
+        println!("  {}", r.display());
+    }
+    if index.is_empty() {
+        println!("  (no game exe found in these roots)");
+    }
+    let mut sorted: Vec<(&String, &games::GameDirInfo)> = index.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    for (_, info) in &sorted {
+        println!("  {}: {}", info.dir, info.exes.join(", "));
+    }
+    let mapped: HashSet<String> = mapping.keys().cloned().collect();
+    let mut unlinked: Vec<(&str, Vec<String>)> = Vec::new();
+    for (_, info) in &sorted {
+        let exes: Vec<String> = info
+            .exes
+            .iter()
+            .filter(|e| !mapped.contains(&games::norm_exe(e)))
+            .cloned()
+            .collect();
+        if !exes.is_empty() {
+            unlinked.push((&info.dir, exes));
+        }
+    }
+    if !unlinked.is_empty() {
+        println!(
+            "\nRoot exes NOT linked to any watched folder (link one manually: game-exe <key> <exe>):"
+        );
+        for (d, exes) in unlinked {
+            println!("  {d}: {}", exes.join(", "));
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 /// Sync every watched folder (like the Python CLI `sync`, --dry-run
 /// supported). Wired to the real rclone + real config; not executed
 /// against the real config during development.
@@ -124,17 +193,18 @@ fn print_usage() {
     println!(
         "Nuage (Rust rewrite) — work in progress.\n\
          \n\
-         Usage: nuage <command>
+         Usage: nuage <command>\n\
          \n\
          Commands implemented so far:\n\
          \x20 version          print the version\n\
          \x20 list             list watched folders (read-only)\n\
          \x20 scan             detect save folders (read-only)\n\
+         \x20 games            show the exe -> folder detection map (read-only)\n\
          \x20 sync [--dry-run] sync all watched folders\n\
          \x20 rclone <args...> debug: run the bundled rclone (e.g. rclone version)\n\
          \n\
          Planned: add, remove, rename, status, conflicts, resolve, resync,\n\
-         \x20 watch, clean, games, game-exe, game-root, quota, check-update...\n\
+         \x20 watch, clean, game-exe, game-root, quota, check-update...\n\
          The Python app (savesync.py) remains fully usable meanwhile."
     );
 }
