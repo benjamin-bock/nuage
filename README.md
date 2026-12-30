@@ -316,8 +316,9 @@ and make sure its saves are safe — with no DLL injection and no external servi
 Honest limits: detection happens ~2 s **after** the process starts (Nuage cannot
 intercept the launch itself), so the launch fetch wins the race in practice (games
 usually write saves only after their menu loads) but it is not a guarantee. Tell Nuage
-where your games live **once** — **⚙ Settings → Game install folders** (e.g.
-`C:\Games; D:\Jeux`) or `python savesync.py --cli game-root --add "C:\Games"` — and
+where your games live **once** — at first-run setup (`setup.bat` / `setup.sh` / `init`
+ask for it), in **⚙ Settings → Game install folders** (📂 **Browse…** button, e.g.
+`C:\Games; D:\Jeux`), or via `python savesync.py --cli game-root --add "C:\Games"` — and
 `scan` / `games` will list the exes found there (read-only; the root scan is cached
 5 min because detection polls every 2 s). If auto-detection still misses a game
 (exotic exe name, emulator saves), set it once with **🎮 Game exe…** in the

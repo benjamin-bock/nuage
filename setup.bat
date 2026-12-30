@@ -49,6 +49,11 @@ if "%CHOIX%"=="4" (
 :: --- create/update the app config ---
 %PY% -c "from savesync import core; cfg=core.load_config(); cfg['remote']='%REMOTE%'; core.save_config(cfg); print('remote:', cfg['remote'], '->', core.config_path())"
 
+:: --- game install folders (auto-detect game exes at launch) ---
+echo.
+set /p GAMEROOTS="Game install folders where your games live (e.g. C:\Games, semicolon-separated, optional - auto-detects game exes) [skip]: "
+if not "%GAMEROOTS%"=="" %PY% -c "from savesync import core; cfg=core.load_config(); cfg['game_roots']=core.parse_game_roots('%GAMEROOTS%'); core.save_config(cfg); print('game_roots:', cfg['game_roots'])"
+
 echo.
 echo Scanning save folders automatically...
 %PY% savesync.py --cli scan --auto
