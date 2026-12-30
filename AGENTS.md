@@ -26,9 +26,13 @@ via `rclone bisync`. Python + Tkinter GUI + optional Windows system-tray icon.
 - **Log to disk.** User-visible operations go through `default_log` / `app_log`
   (console + `%APPDATA%\savesync\nuage.log`, rotated at 2 MB) so errors stay
   visible in tray mode. The GUI's `App.log` already calls `core.app_log`.
-- **Network is opt-in.** The only outbound request is the one-time manifest
-  download in `savesync/manifest.py`, gated behind the `manifest_lookup` config
-  (default off). Never add telemetry or per-game lookups.
+- **Network is opt-in/opt-out, never silent.** Outbound requests are limited to:
+  the one-time manifest download in `savesync/manifest.py` (opt-in, `manifest_lookup`
+  config, default off) and the update check in `savesync/updater.py` (one GitHub
+  releases API GET at GUI startup, opt-out via `update_check` config, default on;
+  the binary download only happens after an explicit user accept, SHA-256 verified
+  against the release's `SHA256SUMS.txt` when published). Never add telemetry or
+  per-game lookups.
 - Keep the app usable as **just a tray icon**: auto-sync starts with the app,
   closing the window minimizes to the tray, and every common action is reachable
   from the tray menu.
@@ -46,6 +50,8 @@ savesync/cli.py        argparse CLI (init, scan, add, remove, list, sync, watch.
 savesync/gui.py        Tkinter GUI (settings, scan dialog, folder list, log pane)
 savesync/tray.py       Windows tray icon (ctypes + Shell_NotifyIconW); no-op stub elsewhere
 savesync/manifest.py   OPTIONAL Ludusavi manifest lookup (MIT): one-time download, stdlib
+savesync/updater.py    self-update: GitHub release check at startup, SHA-256-verified
+                       download, helper-script binary swap + relaunch (packaged builds only)
                        mini-YAML parser, JSON index cache, path-template expansion
 scripts/               fetch_rclone.py, make_icons.py (build-time tools; make_icons.py
                        regenerates packaging/icons/ from the logo masters, stdlib only)

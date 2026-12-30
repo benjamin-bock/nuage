@@ -153,6 +153,28 @@ def cmd_games(args) -> int:
     return 0
 
 
+def cmd_check_update(args) -> int:
+    """Read-only: check the GitHub releases API for a newer Nuage version."""
+    from . import __version__
+    from . import updater
+    try:
+        info = updater.check_for_update(__version__)
+    except Exception as e:
+        print(f"Update check failed: {e}")
+        return 1
+    if not info:
+        print(f"Nuage {__version__} is up to date.")
+        return 0
+    print(f"New version available: {info['tag']} (installed: {__version__})")
+    print(f"Release page: {info['url']}")
+    if info.get("asset_name"):
+        print(f"Binary for this platform: {info['asset_name']}")
+    else:
+        print("No binary for this platform in that release.")
+    print("Run the GUI to install it (it offers to download + restart).")
+    return 0
+
+
 def cmd_watch(args) -> int:
     if args.once:
         core.sync_all()
@@ -221,6 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     pge.add_argument("exe", nargs="*", help="e.g. terraria.exe (comma not needed, space-separated)")
     pge.set_defaults(func=cmd_game_exe)
     sub.add_parser("games", help="show the exe -> folder detection map + running games").set_defaults(func=cmd_games)
+    sub.add_parser("check-update", help="check GitHub for a newer Nuage release").set_defaults(func=cmd_check_update)
     return p
 
 
