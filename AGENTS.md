@@ -171,6 +171,13 @@ unless the user explicitly asked. The GUI must stay responsive: long operations
 - Work on a `vibe/<topic>` branch, open a PR against `main` (see CONTRIBUTING.md).
 - GUI text uses the existing tone: short labels with an emoji (⚙ 🔎 🔄…),
   hints in gray. Tray menu: Show / Sync now / Scan for saves… / Auto-sync / Exit.
+- Main window: native menu bar (File / Edit / Tools / Help — plain-text labels,
+  `tk.Menu`, in-window on Windows/Linux with Alt mnemonics, system menu bar on
+  macOS) + a 3-button quick toolbar (🔄 Sync now / ▶ Auto-sync / ⏹ Stop) with
+  hover tooltips (`ToolbarTips`). Selection-dependent actions (Remove, Rename)
+  are greyed out in both menu entries and buttons; the Auto-sync checkbutton
+  and the Auto-sync/Stop buttons follow the watcher state. Help menu also
+  exposes the self-update check (`_check_updates_bg`, see updater.py).
 - The sync engine is `rclone bisync`; never weaken its safety flags
   (`--resilient`, `--recover`, conflict copies `*.conflictN`) — no data loss,
   ever. Deletions propagate by design; document any behavior change in README.
