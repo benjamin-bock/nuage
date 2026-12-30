@@ -71,6 +71,21 @@ Detection is heuristic and lives in one place — read it before changing it:
 - `BLOCK_PATTERNS` — junk dir names never descended into (cache, logs, dump,
   sentry, launcher…). `ALLOW_PATTERNS` exempts known-good paths that contain a
   blocked word (the Tequila data dir is named `app.tequila.launcher`).
+- `ONLINE_GAME_PATTERNS` — online-only games with native cloud saves (Fortnite,
+  Valorant…): never suggested by `scan()`, dropped by `clean_config()` via
+  `is_folder_junk()`; manual `add_folder` still works but logs a warning.
+  `ignored_paths` in the config is the user-level equivalent (`remove_folder`
+  with `ignore=True`, GUI Remove dialog checkbox); an explicit `add_folder`
+  clears the ignore.
+- Quota: `check_quota()` (cached, `rclone about` for real remotes / disk usage
+  for local backends), `quota_error_in()` + `_log_sync_failure()` flag
+  full-storage errors, `log_quota_warning()` warns at ≥ 90% in `sync_all`.
+- `local_cloud_root_for(path)` — detects folders inside a local cloud-client
+  root (OneDrive, Google Drive, Dropbox, iCloud): `scan()` skips them,
+  `is_folder_junk()` drops them (the client already syncs them; watching them
+  would duplicate quota usage), `add_folder()` warns. `scan()` also hides
+  already-watched folders via `filter_already_watched()` (normalized paths,
+  nesting both directions, key-renames included).
 - Duplicates are removed by resolved path; a detected folder nested inside
   another detected folder is dropped (keep the superset). `add_folder` refuses
   folders nested inside (or covering) an already-watched folder.
