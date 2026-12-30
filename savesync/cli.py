@@ -217,6 +217,16 @@ def cmd_games(args) -> int:
             print("  (no game exe found in these roots)")
         for gname, info in sorted(index.items()):
             print(f"  {info['dir']}: {', '.join(info['exes'])}")
+        mapped = set(mapping)
+        unlinked = [(info["dir"], [e for e in info["exes"]
+                                   if core._norm_exe(e) not in mapped])
+                    for gname, info in sorted(index.items())]
+        unlinked = [(d, exes) for d, exes in unlinked if exes]
+        if unlinked:
+            print("\nRoot exes NOT linked to any watched folder "
+                  "(link one manually: game-exe <key> <exe>):")
+            for d, exes in unlinked:
+                print(f"  {d}: {', '.join(exes)}")
     else:
         print('\nNo game root configured — add one to auto-detect exes: '
               'game-root --add "C:\\Games"')
