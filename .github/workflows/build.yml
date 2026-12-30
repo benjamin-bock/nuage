@@ -111,4 +111,6 @@ jobs:
           cp release-bin/Nuage-linux-amd64/Nuage     dist-release/Nuage-linux-amd64
           cp release-bin/Nuage-macos-arm64/Nuage     dist-release/Nuage-macos-arm64
           ls -la dist-release
+          # checksums so the in-app updater can verify downloads (SHA-256)
+          (cd dist-release && sha256sum Nuage-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           gh release upload "$tag" dist-release/* --clobber

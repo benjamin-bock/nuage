@@ -71,6 +71,12 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   Detection is automatic (folder paths + Steam install dirs); force a specific exe with
   **🎮 Game exe…** or CLI `game-exe`. See the *Game detection* section below.
 - **New PC detection**: if the local folder is empty and the cloud has saves, they are downloaded first — the cloud is never wiped by an empty folder.
+- **Automatic updates**: at startup Nuage checks the [GitHub releases](https://github.com/benjamin-bock/nuage/releases)
+  for a newer version and offers to install it — the new binary is downloaded (SHA-256 verified
+  against the release's `SHA256SUMS.txt`), swapped in and the app restarts itself. Can be disabled
+  in Settings (*Check for updates at startup*) or via `update_check: false`; *Skip this version*
+  mutes the prompt for that release. Works in the packaged app (running from source opens the
+  releases page instead). CLI: `check-update`.
 - **Cloud providers**: any rclone remote (OneDrive, Google Drive, Dropbox, Mega…), `icloud`,
   or a **local cloud folder** (`onedrive-local`, `gdrive-local`, `dropbox-local`) — no OAuth at all,
   perfect for work/school accounts (see [AADSTS700016 error](#aadsts700016-error-on-onedrive-oauth)).
@@ -253,6 +259,8 @@ Config file (JSON):
 | `game_watch` | detect running games: fetch saves on launch, push them on exit (default `true`) |
 | `game_toast` | show the always-on-top confirmation toast when a watched game starts/stops (default `true`) |
 | `game_poll_sec` | process polling interval for game detection, in seconds (default `2`) |
+| `update_check` | check the GitHub releases API for a newer version at GUI startup (default `true`; the download only starts after you accept) |
+| `update_skipped` | release tag muted via *Skip this version* in the update dialog (default `""`) |
 | `folders[].game_exe` | optional manual game executable(s) for a watched folder, e.g. `["terraria.exe"]` — takes precedence over auto-detection |
 
 ## Automation

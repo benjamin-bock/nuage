@@ -104,6 +104,8 @@ DEFAULTS = {
     "minimize_to_tray": True,      # close button -> system tray (Windows) instead of quitting
     "start_minimized": False,      # launch straight into the tray, no window (Windows)
     "manifest_lookup": False,      # opt-in: Ludusavi manifest (MIT) save-location database
+    "update_check": True,          # check GitHub releases for a new version at startup
+    "update_skipped": "",          # release tag the user chose to skip (no more prompts)
     "game_watch": True,            # detect running games: fetch saves on launch, push on exit
     "game_toast": True,            # always-on-top toast when a watched game starts/stops
     "game_poll_sec": 2,            # process polling interval for game detection (seconds)

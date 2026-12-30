@@ -6,11 +6,13 @@ import re
 import threading
 import tkinter as tk
 import time
+import webbrowser
 from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, simpledialog, ttk
 
 from . import __version__
 from . import core
 from . import tray
+from . import updater
 
 # user-facing sync periods (minutes); the recommended default matches core.DEFAULTS
 SYNC_PERIODS_MIN = [1, 5, 10, 15, 30, 60, 180]
@@ -95,6 +97,8 @@ class SettingsDialog(tk.Toplevel):
              "fetch saves when a watched game launches, push them when it exits"),
             ("Show the game confirmation toast", "game_toast",
              "small always-on-top window when a watched game starts/stops"),
+            ("Check for updates at startup", "update_check",
+             "one request to the GitHub releases API; asks before installing"),
         ]
         self.bvars = {}
         for j, (label, key, hint) in enumerate(bools):
@@ -327,6 +331,44 @@ class AboutDialog(tk.Toplevel):
                              "https://github.com/benjamin-bock/nuage",
                   justify="center").pack(pady=(0, 6))
         ttk.Button(self, text="OK", command=self.destroy).pack(pady=(4, 14))
+
+
+class UpdateDialog(tk.Toplevel):
+    """A newer release exists: install (download + restart), skip, or later."""
+
+    def __init__(self, master, info: dict, on_install, on_skip):
+        super().__init__(master)
+        self.title("Update available")
+        self.resizable(False, False)
+        self.transient(master)
+        self.on_install = on_install
+        self.on_skip = on_skip
+
+        ttk.Label(self, text=f"🎉 Nuage {info.get('tag')} is available",
+                  font=("TkDefaultFont", 11, "bold")).pack(anchor="w", padx=14, pady=(14, 2))
+        ttk.Label(self, text=f"Installed version: {__version__}",
+                  foreground="gray").pack(anchor="w", padx=14)
+        notes = (info.get("notes") or "").strip()
+        if notes:
+            box = scrolledtext.ScrolledText(self, width=72, height=10, wrap="word")
+            box.insert("1.0", notes[:4000])
+            box.configure(state="disabled")
+            box.pack(padx=14, pady=(8, 4), fill="both", expand=True)
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", padx=14, pady=(6, 14))
+        ttk.Button(btns, text="⬇ Install and restart",
+                   command=self._install).pack(side="left", padx=4)
+        ttk.Button(btns, text="Skip this version",
+                   command=self._skip).pack(side="left", padx=4)
+        ttk.Button(btns, text="Later", command=self.destroy).pack(side="right", padx=4)
+
+    def _install(self):
+        self.destroy()
+        self.on_install()
+
+    def _skip(self):
+        self.destroy()
+        self.on_skip()
 
 
 class ConflictDialog(tk.Toplevel):
@@ -590,6 +632,8 @@ class App(tk.Tk):
             self.after(1200, self.do_start_watch)
         if self.cfg.get("game_watch", True):
             self.after(1500, self._start_game_watch)
+        if self.cfg.get("update_check", True):
+            self.after(2500, self._check_updates_bg)
         self.after(1500, self._refresh_quota_bg)
 
     def _refresh_quota_bg(self):
@@ -788,6 +832,10 @@ class App(tk.Tk):
                 action = self.uibq.get_nowait()
                 if action[0] == "toast":
                     self._show_toast(*action[1:])
+                elif action[0] == "update":
+                    self._show_update_dialog(action[1])
+                elif action[0] == "update_ready":
+                    self._confirm_restart(*action[1:])
         except queue.Empty:
             pass
         self.after(200, self._drain_queue)
@@ -820,6 +868,78 @@ class App(tk.Tk):
         finally:
             if done:
                 self.after(0, done)
+
+    # --------------------------------------------------------- update ----
+    def _check_updates_bg(self):
+        """One GitHub releases API call on a daemon thread; result via uibq.
+        Failures stay silent (log file only): no popup on a network error."""
+        def run():
+            try:
+                info = updater.check_for_update(__version__)
+            except Exception as e:
+                core.app_log(f"Update check failed: {e}")
+                return
+            if info:
+                self.uibq.put(("update", info))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _show_update_dialog(self, info: dict):
+        if info.get("tag") and info["tag"] == self.cfg.get("update_skipped"):
+            return
+        if self.state() == "withdrawn":
+            self.deiconify()  # tray mode: the prompt must be visible
+        if updater.can_self_update():
+            UpdateDialog(self, info,
+                         on_install=lambda: self._download_update(info),
+                         on_skip=lambda: self._skip_update(info))
+            return
+        # running from source: no self-update, point to the releases page
+        if messagebox.askyesno(
+                "Nuage — update available",
+                f"Nuage {info.get('tag')} is available (installed: {__version__}).\n\n"
+                "Open the releases page to download it?\n"
+                "(Automatic install works in the packaged app only.)"):
+            webbrowser.open(info.get("url") or updater.RELEASES_PAGE)
+
+    def _skip_update(self, info: dict):
+        self.cfg["update_skipped"] = info.get("tag", "")
+        core.save_config(self.cfg)
+        self.log(f"Version {info.get('tag')} skipped — no prompt for it again "
+                 f"(config key: update_skipped).")
+
+    def _download_update(self, info: dict):
+        self.log(f"Downloading Nuage {info.get('tag')}...")
+        def run():
+            last_step = [0]
+            def progress(received, total):
+                if total:
+                    step = (received * 100 // total) // 25
+                    if step > last_step[0]:
+                        last_step[0] = step
+                        self.log(f"  {received * 100 // total}%")
+            try:
+                path = updater.download_update(info, progress=progress, log=self.log)
+            except Exception as e:
+                self.log(f"Update failed: {e}", "error")
+                return
+            self.uibq.put(("update_ready", path, info))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _confirm_restart(self, path, info: dict):
+        if self.state() == "withdrawn":
+            self.deiconify()  # tray mode: the prompt must be visible
+        if not messagebox.askyesno(
+                "Nuage — update ready",
+                f"Nuage {info.get('tag')} has been downloaded.\n\n"
+                "Restart now to install it? Nuage closes and reopens automatically."):
+            self.log("Update canceled — you will be prompted again at the next start.")
+            return
+        if updater.apply_update(path, log=self.log):
+            self.log("Restarting to apply the update...")
+            self.after(300, self._quit)
+        else:
+            self.log("Could not apply the update automatically — "
+                     f"install it manually from {info.get('url')}", "error")
 
     # ---------------------------------------------------- game sessions ----
     def _start_game_watch(self):
