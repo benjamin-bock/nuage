@@ -113,19 +113,65 @@ def config_path() -> Path:
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
     p = config_path()
-    if p.exists():
+    # fall back to the .bak backup when the main file is corrupt/half-written
+    for cand in (p, p.parent / (p.name + ".bak")):
+        if not cand.exists():
+            continue
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                cfg.update(data)
+            data = json.loads(cand.read_text(encoding="utf-8"))
         except Exception:
-            pass
+            continue
+        if isinstance(data, dict):
+            cfg.update(data)
+            break
     cfg.setdefault("folders", [])
     return cfg
 
 
 def save_config(cfg: dict) -> None:
-    config_path().write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    """Write the config atomically (tmp + os.replace), keeping the previous
+    version as config.json.bak so a crash never loses the watched-folder list."""
+    p = config_path()
+    try:
+        if p.exists():
+            shutil.copyfile(p, p.parent / (p.name + ".bak"))
+    except OSError:
+        pass
+    tmp = p.parent / (p.name + ".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+# ---------------------------------------------------------------- logging ----
+# Persistent log file: in tray mode the GUI log pane is invisible, so errors
+# must also land on disk. Rotated at ~2 MB (nuage.log -> nuage.log.1).
+
+_log_lock = threading.Lock()
+LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
+def log_path() -> Path:
+    return config_dir() / "nuage.log"
+
+
+def app_log(msg: str) -> None:
+    """Append a timestamped line to the persistent log. Never raises."""
+    try:
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n"
+        with _log_lock:
+            p = log_path()
+            if p.exists() and p.stat().st_size > LOG_MAX_BYTES:
+                p.replace(p.parent / (p.name + ".1"))
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+    except Exception:
+        pass
+
+
+def default_log(msg: str) -> None:
+    """Default log sink: console + persistent file."""
+    print(msg)
+    app_log(msg)
 
 
 # ---------------------------------------------------------------- assets ----
@@ -183,6 +229,14 @@ class RcloneError(RuntimeError):
     pass
 
 
+# Windows: spawn child processes (rclone, powershell) WITHOUT a console window.
+# The app runs windowed (pythonw / packaged exe); without this flag Windows
+# allocates a visible console for every child -> terminal pop-ups on each sync.
+_NO_WINDOW = (
+    getattr(subprocess, "CREATE_NO_WINDOW", 0) if platform.system() == "Windows" else 0
+)
+
+
 def rclone(args: list[str], timeout: int = 900) -> tuple[int, str]:
     exe = find_rclone()
     if not exe:
@@ -198,7 +252,8 @@ def rclone(args: list[str], timeout: int = 900) -> tuple[int, str]:
     except OSError:
         pass
     proc = subprocess.run(
-        [exe, *args], capture_output=True, text=True, errors="replace", timeout=timeout
+        [exe, *args], capture_output=True, text=True, errors="replace", timeout=timeout,
+        creationflags=_NO_WINDOW,
     )
     out = (proc.stdout or "") + (proc.stderr or "")
     lines = [ln for ln in out.splitlines() if "not found - using defaults" not in ln and ln.strip()]
@@ -290,13 +345,13 @@ def _bisync(cfg: dict, local: str, remote: str, resync: bool = False,
     return code, out
 
 
-def sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict:
+def sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=default_log) -> dict:
     """Sync one watched folder. Serialized: never runs concurrently with another sync."""
     with _sync_lock:
         return _sync_one(cfg, folder, dry_run=dry_run, log=log)
 
 
-def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict:
+def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=default_log) -> dict:
     local = folder["path"]
     key = folder["key"]
     remote = remote_spec(cfg, key)
@@ -355,7 +410,7 @@ def _sync_one(cfg: dict, folder: dict, dry_run: bool = False, log=print) -> dict
     return result
 
 
-def check_remote(cfg: dict, log=print) -> bool:
+def check_remote(cfg: dict, log=default_log) -> bool:
     """Check that the rclone remote exists (clear message instead of cryptic errors)."""
     remote = str(cfg.get("remote", ""))
     if is_local_backend(cfg):
@@ -391,7 +446,7 @@ def is_folder_junk(f: dict) -> bool:
     return False
 
 
-def clean_config(cfg: dict | None = None, log=print) -> dict:
+def clean_config(cfg: dict | None = None, log=default_log) -> dict:
     """Remove folders that became useless (false positives, deleted paths)."""
     cfg = cfg or load_config()
     folders = [f for f in cfg.get("folders", []) if f.get("path")]
@@ -406,13 +461,13 @@ def clean_config(cfg: dict | None = None, log=print) -> dict:
     return cfg
 
 
-def sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list[dict]:
+def sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log) -> list[dict]:
     """Sync every watched folder. Serialized: never runs concurrently with another sync."""
     with _sync_lock:
         return _sync_all(cfg, dry_run=dry_run, log=log)
 
 
-def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list[dict]:
+def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=default_log) -> list[dict]:
     cfg = cfg or load_config()
     folders = [f for f in cfg.get("folders", []) if f.get("path")]
     if not folders:
@@ -428,7 +483,7 @@ def _sync_all(cfg: dict | None = None, dry_run: bool = False, log=print) -> list
     return results
 
 
-def list_conflicts(cfg: dict | None = None, log=print) -> dict:
+def list_conflicts(cfg: dict | None = None, log=default_log) -> dict:
     cfg = cfg or load_config()
     found = {}
     for f in cfg.get("folders", []):
@@ -455,7 +510,7 @@ def list_conflicts(cfg: dict | None = None, log=print) -> dict:
     return found
 
 
-def force_resync(cfg: dict | None = None, key: str | None = None, log=print) -> list[dict]:
+def force_resync(cfg: dict | None = None, key: str | None = None, log=default_log) -> list[dict]:
     cfg = cfg or load_config()
     for f in cfg.get("folders", []):
         if key is None or f.get("key") == key:
@@ -909,7 +964,7 @@ def key_for(path: str | Path, root: str | Path | None = None) -> str:
     return key
 
 
-def add_folder(path: str, cfg: dict | None = None, log=print) -> dict:
+def add_folder(path: str, cfg: dict | None = None, log=default_log) -> dict:
     cfg = cfg or load_config()
     full = str(Path(path).expanduser().resolve())
     if not Path(full).is_dir():
@@ -940,11 +995,55 @@ def add_folder(path: str, cfg: dict | None = None, log=print) -> dict:
     return cfg
 
 
-def remove_folder(key: str, cfg: dict | None = None, log=print) -> dict:
+def remove_folder(key: str, cfg: dict | None = None, log=default_log) -> dict:
     cfg = cfg or load_config()
     cfg["folders"] = [f for f in cfg.get("folders", []) if f.get("key") != key]
     save_config(cfg)
     log(f"Removed: {key}")
+    return cfg
+
+
+KEY_INVALID_RE = re.compile(r'[\\/:*?"<>|]')
+
+
+def rename_folder(old_key: str, new_key: str, cfg: dict | None = None,
+                  log=default_log) -> dict:
+    """Rename a watched folder's key (also the cloud folder name).
+
+    The cloud folder's content is moved under the new key (rclone move) so
+    existing cloud saves stay attached, then the pair is marked for resync:
+    rclone bisync keeps its state in path-derived work files, so the new path
+    needs a fresh baseline. Local files are never touched. Raises KeyError /
+    ValueError / RcloneError and leaves the config unchanged on failure."""
+    cfg = cfg or load_config()
+    folder = next((f for f in cfg.get("folders", []) if f.get("key") == old_key), None)
+    if folder is None:
+        raise KeyError(f"unknown key: {old_key}")
+    new_key = KEY_INVALID_RE.sub("_", new_key.strip()).strip()
+    if not new_key:
+        raise ValueError("the new key is empty")
+    if len(new_key) > MAX_KEY_LEN:
+        raise ValueError(f"key too long: {len(new_key)} chars (max {MAX_KEY_LEN})")
+    if new_key == old_key:
+        log("Key unchanged.")
+        return cfg
+    if any(f.get("key") == new_key for f in cfg.get("folders", [])):
+        raise ValueError(f"key already in use: {new_key}")
+
+    old_remote = remote_spec(cfg, old_key)
+    new_remote = remote_spec(cfg, new_key)
+    code, _ = rclone(["lsf", old_remote, "--max-depth", "1"])
+    if code == 0:  # cloud folder exists -> move its content under the new key
+        log(f"Moving cloud folder: {old_remote} -> {new_remote}")
+        code, out = rclone(["move", old_remote, new_remote,
+                            "--create-empty-src-dirs", "--stats", "0"])
+        if code != 0:
+            raise RcloneError(f"cloud move failed, config unchanged:\n{out}")
+        rclone(["purge", old_remote])  # drop the now-empty old folder
+    folder["key"] = new_key
+    folder["resynced"] = False  # path-derived bisync state -> fresh baseline
+    save_config(cfg)
+    log(f"Renamed [{old_key}] -> [{new_key}] (resync pending)")
     return cfg
 
 
@@ -956,7 +1055,7 @@ class Watcher(threading.Thread):
     - every interval_sec seconds -> full sync (safety net)
     """
 
-    def __init__(self, log=print, on_sync=None):
+    def __init__(self, log=default_log, on_sync=None):
         super().__init__(daemon=True)
         self.log = log
         self.on_sync = on_sync or (lambda *a, **k: None)
@@ -1122,7 +1221,7 @@ def _set_autostart_windows(enabled: bool, log) -> bool:
     )
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-        capture_output=True, text=True,
+        capture_output=True, text=True, creationflags=_NO_WINDOW,
     )
     if proc.returncode == 0 and new.exists():
         log(f"Added to Windows startup: {new}")
@@ -1183,7 +1282,7 @@ def _set_autostart_darwin(enabled: bool, log) -> bool:
     return False
 
 
-def set_autostart(enabled: bool, log=print) -> bool:
+def set_autostart(enabled: bool, log=default_log) -> bool:
     """Register/unregister the app in the OS autostart (launch at login).
     Windows: Startup folder shortcut. Linux: ~/.config/autostart .desktop. macOS: Login Items."""
     s = system()

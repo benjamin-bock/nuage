@@ -277,6 +277,91 @@ class KeyForTests(unittest.TestCase):
         self.assertEqual(k, "Game_Saves")
 
 
+class RenameFolderTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self._orig_save = core.save_config
+        self._orig_rclone = core.rclone
+        core.save_config = lambda cfg: None
+        self.rclone_calls = []
+
+        def fake_rclone(args, timeout=900):
+            self.rclone_calls.append(args)
+            if args[0] == "lsf":
+                return (1, "not found")  # no cloud folder by default
+            return (0, "")
+        core.rclone = fake_rclone
+        self.cfg = {
+            "remote": f"local:{self.tmp}",
+            "remote_dir": "SaveSync",
+            "folders": [{"key": "Old_Key", "path": str(self.tmp), "resynced": True}],
+        }
+
+    def tearDown(self):
+        core.save_config = self._orig_save
+        core.rclone = self._orig_rclone
+        self._tmp.cleanup()
+
+    def test_rename_without_cloud_folder(self):
+        core.rename_folder("Old_Key", "My Game", self.cfg, log=lambda m: None)
+        f = self.cfg["folders"][0]
+        self.assertEqual(f["key"], "My Game")
+        self.assertFalse(f["resynced"])  # fresh bisync baseline required
+        self.assertEqual(self.rclone_calls, [["lsf", str(self.tmp / "SaveSync" / "Old_Key"), "--max-depth", "1"]])
+
+    def test_rename_moves_cloud_folder(self):
+        def fake_rclone(args, timeout=900):
+            self.rclone_calls.append(args)
+            return (0, "")  # lsf finds the cloud folder
+        core.rclone = fake_rclone
+        core.rename_folder("Old_Key", "My Game", self.cfg, log=lambda m: None)
+        moves = [c for c in self.rclone_calls if c[0] == "move"]
+        self.assertEqual(len(moves), 1)
+        self.assertIn(str(self.tmp / "SaveSync" / "My Game"), moves[0][2])
+        self.assertTrue(any(c[0] == "purge" for c in self.rclone_calls))
+
+    def test_rename_validation(self):
+        with self.assertRaises(KeyError):
+            core.rename_folder("Nope", "X", self.cfg, log=lambda m: None)
+        self.cfg["folders"].append({"key": "Taken", "path": str(self.tmp), "resynced": True})
+        with self.assertRaises(ValueError):
+            core.rename_folder("Old_Key", "Taken", self.cfg, log=lambda m: None)
+        with self.assertRaises(ValueError):
+            core.rename_folder("Old_Key", "x" * (core.MAX_KEY_LEN + 1), self.cfg, log=lambda m: None)
+        with self.assertRaises(ValueError):
+            core.rename_folder("Old_Key", "   ", self.cfg, log=lambda m: None)
+
+    def test_rename_sanitizes_invalid_chars(self):
+        core.rename_folder("Old_Key", 'a/b:c*d?"e<f>g|h', self.cfg, log=lambda m: None)
+        self.assertEqual(self.cfg["folders"][0]["key"], "a_b_c_d__e_f_g_h")
+
+
+class ConfigBackupTests(unittest.TestCase):
+    def test_backup_and_corrupt_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "config.json"
+            orig = core.config_path
+            core.config_path = lambda: p
+            try:
+                core.save_config({"remote": "one", "folders": [{"key": "A", "path": tmp}]})
+                core.save_config({"remote": "two", "folders": []})
+                self.assertTrue((p.parent / (p.name + ".bak")).exists())
+                p.write_text("{corrupt!!", encoding="utf-8")
+                cfg = core.load_config()
+                self.assertEqual(cfg["remote"], "one")  # recovered from .bak
+                self.assertEqual(cfg["folders"][0]["key"], "A")
+            finally:
+                core.config_path = orig
+
+
+class NoWindowTests(unittest.TestCase):
+    @unittest.skipUnless(core.system() == "Windows", "Windows-only")
+    def test_no_window_flag_set(self):
+        import subprocess
+        self.assertEqual(core._NO_WINDOW, subprocess.CREATE_NO_WINDOW)
+
+
 class SnapshotTests(unittest.TestCase):
     def test_snapshot_prunes_blocked_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:

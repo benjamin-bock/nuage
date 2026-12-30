@@ -16,7 +16,14 @@ via `rclone bisync`. Python + Tkinter GUI + optional Windows system-tray icon.
   `%APPDATA%\savesync\config.json` (Windows). Tests must inject a `cfg` dict and
   monkeypatch `core.save_config` / `core.scan_roots` etc. (see `tests/`).
 - **Read-only by default.** Detection (`scan`) must never write, delete or move
-  anything. Only explicit user actions (`add`, `sync`, `remove`) may change state.
+  anything. Only explicit user actions (`add`, `sync`, `remove`, `rename`) may change state.
+- **No visible child processes.** On Windows, every `subprocess.run` must pass
+  `creationflags=core._NO_WINDOW` (CREATE_NO_WINDOW) — the app runs windowed
+  (pythonw / packaged exe), and without the flag each rclone/powershell call pops
+  a console window.
+- **Log to disk.** User-visible operations go through `default_log` / `app_log`
+  (console + `%APPDATA%\savesync\nuage.log`, rotated at 2 MB) so errors stay
+  visible in tray mode. The GUI's `App.log` already calls `core.app_log`.
 - Keep the app usable as **just a tray icon**: auto-sync starts with the app,
   closing the window minimizes to the tray, and every common action is reachable
   from the tray menu.
@@ -25,7 +32,9 @@ via `rclone bisync`. Python + Tkinter GUI + optional Windows system-tray icon.
 
 ```
 savesync.py            entry point (GUI by default, --cli for the CLI)
-savesync/core.py       config, rclone wrapper, sync engine, DETECTION, watcher, autostart
+savesync/core.py       config (+ atomic writes, .bak backup), rclone wrapper (hidden
+                       subprocesses), sync engine, DETECTION, key renaming
+                       (rename_folder moves the cloud folder), watcher, autostart, logging
 savesync/cli.py        argparse CLI (init, scan, add, remove, list, sync, watch...)
 savesync/gui.py        Tkinter GUI (settings, scan dialog, folder list, log pane)
 savesync/tray.py       Windows tray icon (ctypes + Shell_NotifyIconW); no-op stub elsewhere

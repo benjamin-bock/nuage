@@ -6,7 +6,7 @@ import re
 import threading
 import tkinter as tk
 import time
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
 from . import core
 from . import tray
@@ -194,6 +194,7 @@ class App(tk.Tk):
             ("🔎 Scan", self.do_scan),
             ("➕ Add…", self.do_add),
             ("➖ Remove", self.do_remove),
+            ("✏ Rename", self.do_rename),
             ("🔄 Sync now", self.do_sync),
             ("👁 Status", self.do_status),
             ("🧹 Clean", self.do_clean),
@@ -246,6 +247,7 @@ class App(tk.Tk):
 
     def log(self, msg: str, tag: str | None = None):
         self.msgq.put((msg, tag))
+        core.app_log(msg)  # persistent file: visible even in tray mode
 
     def _drain_queue(self):
         try:
@@ -348,6 +350,32 @@ class App(tk.Tk):
                                  "(files already in the cloud are kept)"):
             core.remove_folder(key, log=lambda m: self.log(m))
             self.refresh_tree()
+
+    def do_rename(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        old_key = sel[0]
+        new_key = simpledialog.askstring(
+            "Rename key",
+            f"New name for [{old_key}] (max {core.MAX_KEY_LEN} chars):\n"
+            "The cloud folder is moved too; a resync will follow.",
+            initialvalue=old_key, parent=self)
+        if new_key is None:
+            return
+        new_key = new_key.strip()
+        if not new_key or new_key == old_key:
+            return
+        if len(new_key) > core.MAX_KEY_LEN:
+            messagebox.showerror("Rename failed",
+                                 f"Key too long (max {core.MAX_KEY_LEN} chars).")
+            return
+        if any(f.get("key") == new_key for f in self.cfg.get("folders", [])):
+            messagebox.showerror("Rename failed", f"Key already in use: {new_key}")
+            return
+        self.log(f"Renaming [{old_key}] -> [{new_key}]...")
+        self._run_bg(lambda: core.rename_folder(old_key, new_key, log=self.log),
+                     done=self.refresh_tree)
 
     def do_sync(self):
         self.log(f"--- sync {time.strftime('%Y-%m-%d %H:%M:%S')} ---")

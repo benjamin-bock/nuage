@@ -52,6 +52,14 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   Auto-sync keeps running while minimized; *Exit* quits for real.
   Enable **Start minimized in the tray** in Settings to launch straight into the
   tray icon — no window at all (perfect together with *Launch at startup*).
+- **Rename keys** — a key is just the cloud folder name: rename it anytime (GUI **✏ Rename**
+  or CLI `rename <old> <new>`). The cloud folder is moved along, then a quick resync
+  re-baselines the pair. Local files are never touched.
+- **Fully in the background** — no console windows ever pop up (every child process,
+  rclone included, is spawned hidden), and a persistent log (`%APPDATA%\savesync\nuage.log`,
+  rotated at 2 MB) records everything, even in tray mode.
+- **Robust config** — config writes are atomic and the previous version is kept as
+  `config.json.bak`; a corrupted config file recovers from the backup automatically.
 - Packaged as a single standalone `.exe` / binary per OS (see [Releases](https://github.com/benjamin-bock/nuage/releases)).
 
 ## Install
@@ -120,6 +128,7 @@ python savesync.py --cli init                 # interactive configuration
 python savesync.py --cli scan [--auto]        # detect (and optionally add) save folders
 python savesync.py --cli add "<path>"         # watch a folder manually
 python savesync.py --cli remove "<key>"       # stop watching
+python savesync.py --cli rename "<old>" "<new>" # rename a key (moves the cloud folder too)
 python savesync.py --cli list                 # list watched folders
 python savesync.py --cli sync                 # sync now
 python savesync.py --cli status               # dry-run

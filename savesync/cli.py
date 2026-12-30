@@ -67,6 +67,15 @@ def cmd_remove(args) -> int:
     return 0
 
 
+def cmd_rename(args) -> int:
+    try:
+        core.rename_folder(args.old_key, args.new_key)
+    except (KeyError, ValueError, core.RcloneError) as e:
+        print(f"ERROR: {e}")
+        return 1
+    return 0
+
+
 def cmd_list(args) -> int:
     cfg = core.load_config()
     folders = [f for f in cfg.get("folders", []) if f.get("path")]
@@ -152,6 +161,11 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("remove", help="remove a folder")
     pr.add_argument("key")
     pr.set_defaults(func=cmd_remove)
+
+    pvn = sub.add_parser("rename", help="rename a key (moves the cloud folder too)")
+    pvn.add_argument("old_key")
+    pvn.add_argument("new_key")
+    pvn.set_defaults(func=cmd_rename)
 
     sub.add_parser("list", help="list watched folders").set_defaults(func=cmd_list)
     psy = sub.add_parser("sync", help="sync now")
