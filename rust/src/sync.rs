@@ -13,8 +13,11 @@
 //! - a runner error (rclone missing…) becomes a failed sync result with a
 //!   log line instead of an uncaught exception;
 //! - remote_spec / save_config errors are logged instead of crashing.
+//!
+//! Some items are consumed by upcoming CLI/GUI phases only.
+#![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -646,6 +649,7 @@ pub fn log_sync_failure(key: &str, out: &str, log: &dyn Fn(&str)) {
 mod tests {
     use super::*;
     use crate::config::FolderEntry;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
