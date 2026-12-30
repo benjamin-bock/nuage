@@ -63,6 +63,12 @@ pub struct Config {
     pub game_roots: Vec<String>,
     pub folders: Vec<FolderEntry>,
     pub ignored_paths: Vec<String>,
+    /// Optional extra scan roots (not part of the Python DEFAULTS: only
+    /// present in the file when the user configured them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_install_roots: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -92,6 +98,8 @@ impl Default for Config {
             game_roots: Vec::new(),
             folders: Vec::new(),
             ignored_paths: Vec::new(),
+            extra_roots: Vec::new(),
+            extra_install_roots: Vec::new(),
             extra: Map::new(),
         }
     }
