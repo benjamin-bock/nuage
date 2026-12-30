@@ -163,6 +163,76 @@ class ParseGameRootsTests(unittest.TestCase):
         self.assertEqual(core.parse_game_roots("  ; ; "), [])
 
 
+class RobustMatchingTests(unittest.TestCase):
+    """Regressions from real-world reports: emulator/appid save paths and
+    launcher-based games whose real exe lives in a differently-named dir."""
+
+    def test_key_name_matches_when_path_is_appid_based(self):
+        # Yakuza 6: saves in .../Steam/CODEX/<appid>, game dir named differently
+        index = {"yakuza6thesongoflife": {
+            "dir": "C:/Games/Yakuza 6 - The Song of Life",
+            "name": "Yakuza 6 - The Song of Life",
+            "exes": ["Yakuza6.exe"]}}
+        folder = {"key": "Yakuza 6",
+                  "path": "C:/Users/Public/Documents/Steam/CODEX/1388590"}
+        self.assertEqual(core._root_exes_for_folder(folder, index), {"yakuza6"})
+
+    def test_token_prefix_matches_launcher_based_game(self):
+        # GTA VI via Tequila: real exe in C:\Games\GTA6.Xbox...-CYBERLEEK,
+        # saves in .../app.tequila.launcher/data/<appid>/saves
+        index = {"gta6xboxv1021cyberleek": {
+            "dir": "C:/Games/GTA6.Xbox.v1.0.2.1-CYBERLEEK",
+            "name": "GTA6.Xbox.v1.0.2.1-CYBERLEEK",
+            "exes": ["game_scarlett_master.exe"]}}
+        folder = {"key": "GTA VI (tequila)",
+                  "path": "C:/Users/x/AppData/Roaming/app.tequila.launcher/data/7952987A/saves"}
+        self.assertEqual(core._root_exes_for_folder(folder, index),
+                         {"gamescarlettmaster"})
+
+    def test_short_tokens_do_not_match(self):
+        # 'sega' (publisher dir) must NOT match 'Sega Mega Drive' (other game):
+        # exact token matches need >= 5 chars, prefix needs a digit remainder
+        index = {"segamegadrive": {"dir": "C:/Games/Sega Mega Drive",
+                                   "name": "Sega Mega Drive",
+                                   "exes": ["segamd.exe"]}}
+        folder = {"key": "Judgment", "path": "C:/Games/SEGA/Judgment"}
+        self.assertEqual(core._root_exes_for_folder(folder, index), set())
+
+    def test_scan_index_keeps_raw_dir_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Games"
+            _mk(root, "My Game", "mygame.exe")
+            index = core.scan_game_exes({"game_roots": [str(root)]}, ttl=0)
+            self.assertEqual(index["mygame"]["name"], "My Game")
+
+    def test_name_tokens_filters(self):
+        toks = core._name_tokens("GTA6.Xbox.v1.0.2.1-CYBERLEEK")
+        self.assertIn("gta6", toks)
+        self.assertIn("cyberleek", toks)
+        self.assertNotIn("v1", toks)        # too short
+        self.assertNotIn("0", toks)         # pure digit
+        self.assertEqual(core._name_tokens("The Lord of the Rings: Game of the Year Edition"),
+                         {"lord", "rings", "year"})  # stopwords/edition dropped
+        self.assertEqual(core._name_tokens("7952987A"), set())  # hex appid
+
+    def test_strong_matches_beat_token_matches_regardless_of_folder_order(self):
+        # Regression: the shared token 'knight' made Hollow Knight Silksong
+        # (listed first) claim LEGOBatmanLotDK.exe; the strong name match of
+        # Lego Batman must win even though it is processed later.
+        index = {"legobatmanlegacyofthedarkknight": {
+            "dir": "C:/Games/LEGO Batman - Legacy of the Dark Knight",
+            "name": "LEGO Batman - Legacy of the Dark Knight",
+            "exes": ["LEGOBatmanLotDK.exe"]}}
+        cfg = {"folders": [
+            {"key": "Hollow Knight Silksong",
+             "path": "C:/Users/x/AppData/LocalLow/Team Cherry/Hollow Knight Silksong"},
+            {"key": "Lego Batman", "path": "C:/Users/x/Documents/WB Games/Lego Batman"},
+        ]}
+        mapping = core.build_game_map(cfg, steam_exes=lambda p: set(),
+                                      root_index=index)
+        self.assertEqual(mapping.get("legobatmanlotdk"), "Lego Batman")
+
+
 class AddRemoveGameRootTests(unittest.TestCase):
     def setUp(self):
         self._orig_save = core.save_config

@@ -124,7 +124,13 @@ no external API). Read this before changing it:
   user-configured `game_roots`, e.g. C:\Games — read-only, bounded at 200 dirs/root
   and 64 exes/dir, cached 300 s because GameWatcher rebuilds the map every poll;
   `ttl=0` bypasses the cache) linked via `_root_exes_for_folder` (containment:
-  folder inside <root>/<Game>; or name: exact or substring, min 5 chars), and the
+  folder inside <root>/<Game>; or name: exact or substring, min 5 chars,
+  against path components AND the folder key — keys often carry the game name
+  when the save path is appid-based; or tokens via `_tokens_match`: exact
+  >= 5 chars, or prefix with a digit remainder like 'gta'~'gta6'). Root exes
+  are matched in two passes in `build_game_map` (strong name matches first,
+  token matches second) so strong evidence always wins regardless of folder
+  order), and the
   manual `game_exe` folder field (wins over auto candidates). `_norm_exe` normalizes
   names ("Stardew Valley.exe" -> "stardewvalley"). `configured_game_roots` skips
   blank/missing entries; `add_game_root` / `remove_game_root` manage the list

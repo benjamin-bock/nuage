@@ -1923,7 +1923,8 @@ def scan_game_exes(cfg: dict, roots: list[Path] | None = None, listdir=None,
     *.exe of each game subfolder (e.g. C:\\Games\\Terraria\\Terraria.exe).
     Read-only and bounded (<= 200 game dirs per root, <= 64 exes per dir);
     uninstallers/redists are skipped. Returns
-    {normalized game dir name: {"dir": str, "exes": [raw exe names]}}.
+    {normalized game dir name: {"dir": str, "name": raw dir name,
+    "exes": [raw exe names]}}.
     Results are cached for `ttl` seconds; pass ttl=0 to bypass (tests)."""
     roots = roots if roots is not None else configured_game_roots(cfg)
     key = tuple(str(r).lower() for r in roots)
@@ -1951,31 +1952,100 @@ def scan_game_exes(cfg: dict, roots: list[Path] | None = None, listdir=None,
             exes = [e for e in exes
                     if _norm_exe(e) and _norm_exe(e) not in _NON_GAME_EXES]
             if exes:
-                index.setdefault(gname, {"dir": str(gd), "exes": exes})
+                index.setdefault(gname, {"dir": str(gd), "name": gd.name, "exes": exes})
     if ttl > 0:
         _GAME_EXE_SCAN_CACHE.update(key=key, ts=now, result=index)
     return index
 
 
-def _root_exes_for_folder(folder: dict, index: dict[str, dict]) -> set[str]:
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+# words that carry no game identity (avoid false token matches)
+_TOKEN_STOPWORDS = {
+    "the", "of", "and", "a", "an", "to", "in", "for",
+    "game", "games", "save", "saves", "saved", "edition", "remastered",
+}
+
+
+def _name_tokens(name: str) -> set[str]:
+    """Alphanumeric tokens of a game/folder name (lowercased): stopwords,
+    pure-digit tokens (appids, version numbers) and hex appids are dropped."""
+    out = set()
+    for tok in _TOKEN_SPLIT_RE.split(str(name).lower()):
+        if (len(tok) >= 3 and not tok.isdigit() and tok not in _TOKEN_STOPWORDS
+                and not _HEX_APPID_RE.match(tok)):
+            out.add(tok)
+    return out
+
+
+def _tokens_match(t1: set[str], t2: set[str]) -> bool:
+    """Token-level name matching. Exact matches need >= 5 chars (shorter
+    words like 'sega' are too ambiguous); a shorter token may also prefix a
+    longer one when the remainder starts with a digit (version/disc number:
+    'gta'~'gta6' yes, 'sega'~'segamegadrive' no)."""
+    for a in t1:
+        for b in t2:
+            if a == b and len(a) >= 5:
+                return True
+            short, long = (a, b) if len(a) <= len(b) else (b, a)
+            if (len(short) >= 3 and len(long) > len(short)
+                    and long.startswith(short)):
+                rest = long[len(short):]
+                if rest[0].isdigit():
+                    return True
+    return False
+
+
+def _folder_match_names(folder: dict) -> tuple[set[str], set[str]]:
+    """(normalized names, tokens) used to match scanned game dirs to a watched
+    folder. Names come from the path components AND the folder key — keys often
+    carry the game name even when the save path does not (emulator/appid paths
+    like .../Steam/CODEX/<appid>). Tokens additionally come from the raw key
+    and raw (non-generic) path parts, so word-level matches work too."""
+    names = set(game_exe_candidates(folder.get("path") or ""))
+    key = str(folder.get("key") or "")
+    key_norm = _norm_exe(key)
+    if len(key_norm) >= 3:
+        names.add(key_norm)
+    tokens = set()
+    for n in names:
+        tokens |= _name_tokens(n)
+    tokens |= _name_tokens(key)
+    home = Path.home().name.lower()
+    for part in Path(str(folder.get("path") or "")).parts:
+        low = part.lower()
+        if low in _GENERIC_DIR_NAMES or low == home:
+            continue
+        tokens |= _name_tokens(part)
+    return names, tokens
+
+
+def _root_exes_for_folder(folder: dict, index: dict[str, dict],
+                          include_tokens: bool = True) -> set[str]:
     """Normalized exes from scanned game roots belonging to this watched
-    folder, matched by containment (folder inside <root>/<Game>) or by name
-    (the game dir name equals — or contains / is contained in, min 5 chars —
-    a meaningful component of the folder path)."""
+    folder. Match strategies:
+    - containment: the folder lives inside <root>/<Game>;
+    - name: the game dir name equals / contains / is contained in (min 5
+      chars) a path component or the folder key;
+    - tokens (only when include_tokens): a word of the game dir name matches
+      a word of the folder key/path exactly (>= 5 chars) or as a prefix
+      followed by a digit ('gta'~'gta6'). Token matches are weaker evidence:
+      build_game_map runs them in a second pass so strong matches always win."""
     out: set[str] = set()
     path = folder.get("path")
     if not path or not index:
         return out
     low = str(path).lower().rstrip("\\/")
-    comps = game_exe_candidates(path)
+    names, tokens = _folder_match_names(folder)
 
-    def name_match(gname: str) -> bool:
-        if gname in comps:
+    def name_match(gname: str, gtokens: set[str]) -> bool:
+        if gname in names:
             return True
         # substring either way, but only for names long enough to be
         # unambiguous ("yakuza6" in "yakuza6thesongoflife" yes; "sega" no)
-        return any(min(len(c), len(gname)) >= 5 and (c in gname or gname in c)
-                   for c in comps)
+        if any(min(len(c), len(gname)) >= 5 and (c in gname or gname in c)
+               for c in names):
+            return True
+        return include_tokens and _tokens_match(tokens, gtokens)
 
     for gname, info in index.items():
         exes = {_norm_exe(e) for e in info.get("exes", [])}
@@ -1986,8 +2056,8 @@ def _root_exes_for_folder(folder: dict, index: dict[str, dict]) -> set[str]:
         if gdir and (low == gdir or low.startswith(gdir + "\\")
                      or low.startswith(gdir + "/")):
             out |= exes  # watched folder lives inside the game install dir
-        elif name_match(gname):
-            out |= exes  # same game: e.g. C:\\Games\\Terraria <-> ...\\My Games\\Terraria
+        elif name_match(gname, _name_tokens(str(info.get("name") or gname))):
+            out |= exes  # same game, matched by path/key name or tokens
     return out
 
 
@@ -2029,23 +2099,30 @@ def build_game_map(cfg: dict, steam_exes=_steam_install_exes,
                    root_index: dict[str, dict] | None = None) -> dict[str, str]:
     """{normalized exe name: folder key} for every watched folder.
     Candidates: manual 'game_exe' (wins), path components, Steam install exes,
-    and exes scanned from the user's game roots (matched by containment or
-    name). On collision the first folder wins. `root_index` is injectable
-    (defaults to a cached scan_game_exes(cfg))."""
+    and exes scanned from the user's game roots. Root exes are matched in two
+    passes so strong evidence always beats weak evidence, regardless of folder
+    order: pass 1 = containment + name matches, pass 2 = token matches (only
+    for exes not already claimed). On collision the first folder wins.
+    `root_index` is injectable (defaults to a cached scan_game_exes(cfg))."""
     if root_index is None:
         root_index = scan_game_exes(cfg)
     mapping: dict[str, str] = {}
     auto: dict[str, str] = {}
-    for f in cfg.get("folders", []):
-        if not f.get("path") or not f.get("key"):
-            continue
+    folders = [f for f in cfg.get("folders", []) if f.get("path") and f.get("key")]
+    for f in folders:
         for exe in _manual_exes(f):
             norm = _norm_exe(exe)
             if norm:
                 mapping.setdefault(norm, f["key"])
+    # pass 1: strong root matches (containment + names), plus path/Steam/manual
+    for f in folders:
         cands = folder_game_exes(f, steam_exes=steam_exes)
-        cands |= _root_exes_for_folder(f, root_index)
+        cands |= _root_exes_for_folder(f, root_index, include_tokens=False)
         for norm in cands:
+            auto.setdefault(norm, f["key"])
+    # pass 2: weak token matches — setdefault keeps pass-1 claims untouched
+    for f in folders:
+        for norm in _root_exes_for_folder(f, root_index, include_tokens=True):
             auto.setdefault(norm, f["key"])
     for norm, key in auto.items():
         mapping.setdefault(norm, key)

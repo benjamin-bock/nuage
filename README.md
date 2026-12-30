@@ -300,7 +300,9 @@ and make sure its saves are safe — with no DLL injection and no external servi
    path components (`Documents\My Games\Terraria` → `terraria.exe`), top-level exes of
    Steam install dirs, top-level exes of each game folder inside your configured
    **game roots** (e.g. `C:\Games\Terraria\Terraria.exe`, linked to watched folders by
-   containment or name), and your manual `game_exe` overrides (the "Add a program"
+   containment, by name — path components **or the folder key**, which often carries
+   the game name when the save path is appid-based — or by word tokens like
+   `gta`~`gta6`; strong name matches always win over token matches)), and your manual `game_exe` overrides (the "Add a program"
    equivalent). Generic components (Documents, Steam, appids, the user name…) are skipped.
 2. **On launch** — Nuage immediately syncs that folder (fetches the latest cloud saves,
    so the game cannot overwrite newer cloud saves) and shows a small always-on-top
