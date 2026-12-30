@@ -43,14 +43,20 @@ def cmd_scan(args) -> int:
     if not found:
         print("No save folder detected.")
         return 0
+    cfg = core.load_config()
+    new = core.filter_already_watched(found, cfg)
+    skipped = len(found) - len(new)
+    if skipped:
+        print(f"({skipped} already watched, hidden)")
+    if not new:
+        print("Nothing new — every detected folder is already watched.")
+        return 0
     print("Detected save folders:")
-    for i, (root, p) in enumerate(found):
+    for i, (root, p) in enumerate(new):
         print(f"  [{i}] {p}")
     if args.auto:
-        cfg = core.load_config()
-        for root, p in found:
-            if not any(f.get("path") == str(p) for f in cfg.get("folders", [])):
-                core.add_folder(str(p), cfg)
+        for root, p in new:
+            core.add_folder(str(p), cfg)
         print("Done. Check with: list")
     else:
         print('Manual add: add "<path>"   |   add all: scan --auto')
