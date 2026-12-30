@@ -218,7 +218,7 @@ class SettingsDialog(tk.Toplevel):
         # 8: game install folders (free text: ";"-separated paths, no fixed choices)
         add_row(8, "Game install folders",
                 ttk.Entry(body, textvariable=self.game_roots_var, width=42),
-                'where games are installed, e.g. "C:\\Games; D:\\Jeux" — scanned to auto-detect game exes')
+                'where games are installed, e.g. "C:\\Games" — scanned to auto-detect game exes')
 
         # 9+: boolean options
         for j, (label, key, hint) in enumerate(self.BOOLS):
