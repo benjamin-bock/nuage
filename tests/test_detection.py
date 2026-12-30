@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -168,6 +169,93 @@ class TequilaDetectorTests(unittest.TestCase):
         self.assertTrue(core.is_folder_junk({"path": str(d)}))
 
 
+class SwitchEmuDetectorTests(unittest.TestCase):
+    """Switch emulators (yuzu family): %APPDATA%\\<emu>\\nand\\user\\save\\
+    <container>\\<user-id>\\<title-id> — fake tree under a tmp appdata."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.appdata = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _make_switch_save(self, emu: str = "fritchii",
+                          user: str = "7BD0253C9C3C01475CCD5233AE26548F",
+                          title: str = "0400486024DEC000") -> Path:
+        d = (self.appdata / emu / "nand" / "user" / "save"
+             / "0000000000000000" / user / title)
+        _touch(d, "account.sav")
+        _touch(d / "slot_00", "progress.sav")
+        return d
+
+    def test_detects_title_folder(self):
+        title = self._make_switch_save()
+        found = core._switch_emu_save_roots(self.appdata)
+        self.assertEqual(len(found), 1)
+        root, path = found[0]
+        self.assertEqual(path, title)
+        self.assertEqual(root, self.appdata / "fritchii" / "nand" / "user" / "save")
+
+    def test_multiple_emulators_and_titles(self):
+        a = self._make_switch_save("fritchii", title="0100000000010000")
+        b = self._make_switch_save("eden", title="0100000000020000")
+        c = self._make_switch_save("fritchii", user="AAAA000000000000BBBB000000000000",
+                                   title="0100000000030000")
+        paths = {p for _, p in core._switch_emu_save_roots(self.appdata)}
+        self.assertEqual(paths, {a, b, c})
+
+    def test_empty_title_ignored(self):
+        (self.appdata / "fritchii" / "nand" / "user" / "save"
+         / "0000000000000000" / "USER" / "EMPTY").mkdir(parents=True)
+        self.assertEqual(core._switch_emu_save_roots(self.appdata), [])
+
+    def test_missing_emulator_dir(self):
+        self.assertEqual(core._switch_emu_save_roots(self.appdata), [])
+
+    def test_unknown_emulator_ignored(self):
+        # only known yuzu-family dir names are matched (no false positives)
+        d = (self.appdata / "someapp" / "nand" / "user" / "save"
+             / "0000000000000000" / "USER" / "TITLE")
+        _touch(d, "account.sav")
+        self.assertEqual(core._switch_emu_save_roots(self.appdata), [])
+
+    def test_system_nand_save_ignored(self):
+        # nand\\system\\save holds console system data, not game saves
+        d = self.appdata / "fritchii" / "nand" / "system" / "save" / "8000000000000050"
+        _touch(d, "system.sav")
+        self.assertEqual(core._switch_emu_save_roots(self.appdata), [])
+
+    def test_switch_path_is_not_junk(self):
+        # clean_config must NOT drop a watched Switch-emulator save folder.
+        # The tmp tree lives under %TEMP% and "temp" is a blocked word, so
+        # filter it out: this checks the emulator path components only.
+        title = self._make_switch_save()
+        blocked = tuple(b for b in core.BLOCK_PATTERNS if b != "temp")
+        with mock.patch.object(core, "BLOCK_PATTERNS", blocked):
+            self.assertFalse(core.is_folder_junk({"path": str(title)}))
+
+    def test_scan_includes_switch_saves(self):
+        # scan() must wire the detector in: other sources patched out, the
+        # detector pointed at the fake appdata.
+        title = self._make_switch_save()
+        real = core._switch_emu_save_roots
+        saved = {k: getattr(core, k) for k in (
+            "scan_roots", "install_roots", "_emu_save_roots", "_tequila_save_roots")}
+        try:
+            core.scan_roots = lambda cfg=None: []
+            core.install_roots = lambda cfg=None: []
+            core._emu_save_roots = lambda: []
+            core._tequila_save_roots = lambda: []
+            core._switch_emu_save_roots = lambda: real(self.appdata)
+            found = [str(p) for _, p in core.scan({}, log=lambda msg: None)]
+        finally:
+            for k, v in saved.items():
+                setattr(core, k, v)
+            core._switch_emu_save_roots = real
+        self.assertIn(str(title), found)
+
+
 class ScanIntegrationTests(unittest.TestCase):
     """scan() over a fake root tree (real roots are monkeypatched out)."""
 
@@ -179,6 +267,7 @@ class ScanIntegrationTests(unittest.TestCase):
             "install_roots": lambda cfg=None: [],
             "_emu_save_roots": lambda: [],
             "_tequila_save_roots": lambda: [],
+            "_switch_emu_save_roots": lambda: [],
         }
         self._orig = {k: getattr(core, k) for k in self._patches}
         for k, v in self._patches.items():

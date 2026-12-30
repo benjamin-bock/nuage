@@ -1222,6 +1222,48 @@ def _tequila_save_roots(appdata: Path | None = None) -> list[tuple[Path, Path]]:
     return found
 
 
+# Switch emulators of the yuzu family (Fritchii, Eden, yuzu, Citron, Sudachi,
+# Suyu...) keep game saves in the emulated NAND, very deep and under opaque
+# hex dir names, so generic heuristics can never find them (same situation
+# as Tequila): %APPDATA%\<emu>\nand\user\save\<container>\<user-id>\<title-id>
+SWITCH_EMU_DIRS = (
+    "fritchii", "eden", "yuzu", "suyu", "sudachi", "citron",
+    "torzu", "pomzu", "mimisu",
+)
+
+
+def _switch_emu_save_roots(appdata: Path | None = None) -> list[tuple[Path, Path]]:
+    """Switch emulator (yuzu family) save folders, one per game:
+    %APPDATA%\\<emu>\\nand\\user\\save\\<container>\\<user-id>\\<title-id>
+    (save files: account/option.sav + slot_XX\\*.sav under the title dir).
+    Opaque hex names + great depth: dedicated detector, like Tequila's.
+    The suggested folder is the <title-id> dir. nand\\system\\save is console
+    system data, not game saves: skipped. `appdata` is injectable for tests."""
+    if appdata is None:
+        if system() != "Windows":
+            return []
+        appdata = Path(os.environ.get("APPDATA", ""))
+
+    def _dirs(d: Path) -> list[Path]:
+        try:
+            return [x for x in d.iterdir() if x.is_dir()]
+        except OSError:
+            return []
+
+    found = []
+    for name in SWITCH_EMU_DIRS:
+        save_root = Path(appdata) / name / "nand" / "user" / "save"
+        for container in _dirs(save_root):
+            for user in _dirs(container):
+                for title in _dirs(user):
+                    try:
+                        if any(p.is_file() for p in title.rglob("*")):
+                            found.append((save_root, title))
+                    except OSError:
+                        pass
+    return found
+
+
 def _add_steam(roots: list[Path], steam_dir: Path, add) -> None:
     """Steam + Proton: compatdata/<appid>/pfx/drive_c/users/<user>/... becomes a root."""
     compat = steam_dir / "steamapps" / "compatdata"
@@ -1400,6 +1442,9 @@ def scan(cfg: dict | None = None, log=default_log) -> list[tuple[Path, Path]]:
     found.extend(_emu_save_roots())
     # Tequila launcher saves (%APPDATA%\app.tequila.launcher\data\<appid>\saves)
     found.extend(_tequila_save_roots())
+    # Switch emulators (yuzu family: Fritchii, Eden, yuzu, Citron...): NAND saves
+    # (%APPDATA%\<emu>\nand\user\save\<container>\<user-id>\<title-id>)
+    found.extend(_switch_emu_save_roots())
     # optional save-location database (Ludusavi manifest, MIT) — opt-in
     if cfg.get("manifest_lookup"):
         try:
