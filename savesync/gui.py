@@ -892,6 +892,10 @@ class App(tk.Tk):
         self.tree.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
         yscroll.pack(side="right", fill="y", padx=(0, 4), pady=4)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_button_states())
+        # right-click context menu on a folder row (on macOS right-click is Button-2)
+        self.tree.bind("<Button-3>", self._show_folder_menu)
+        if core.system() == "Darwin":
+            self.tree.bind("<Button-2>", self._show_folder_menu)
 
         bottom = ttk.LabelFrame(paned, text="📜 Log")
         paned.add(bottom, weight=2)
@@ -991,6 +995,28 @@ class App(tk.Tk):
         self.btn["watch_start"].configure(state="disabled" if watching else "normal")
         self.btn["watch_stop"].configure(state="normal" if watching else "disabled")
         self._auto_var.set(watching)
+
+    def _show_folder_menu(self, event):
+        """Right-click on a watched-folder row: select that row and pop up a
+        context menu with the actions that apply to it."""
+        item = self.tree.identify_row(event.y)
+        if not item:
+            return  # right-click on empty space: no menu
+        self.tree.selection_set(item)
+        self.tree.focus(item)
+        self._update_button_states()
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="Sync now",
+                         command=lambda: self.do_sync_folder(item))
+        menu.add_separator()
+        menu.add_command(label="Rename…", accelerator="F2", command=self.do_rename)
+        menu.add_separator()
+        menu.add_command(label="Remove from list…", accelerator="Del",
+                         command=self.do_remove)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def _set_status(self):
         r = self.cfg.get("remote", "?")
@@ -1304,6 +1330,21 @@ class App(tk.Tk):
     def do_sync(self):
         self.log(f"--- sync {time.strftime('%Y-%m-%d %H:%M:%S')} ---")
         self._run_bg(lambda: core.sync_all(log=self.log), done=self.refresh_tree)
+
+    def do_sync_folder(self, key: str):
+        """Sync a single watched folder (right-click context menu: Sync now)."""
+        self.log(f"--- sync [{key}] {time.strftime('%Y-%m-%d %H:%M:%S')} ---")
+
+        def run():
+            cfg = core.load_config()
+            folder = next((f for f in cfg.get("folders", [])
+                           if f.get("key") == key and f.get("path")), None)
+            if folder is None:
+                self.log(f"ERROR: folder {key} not found", "error")
+                return
+            core.sync_one(cfg, folder, log=self.log)
+
+        self._run_bg(run, done=self.refresh_tree)
 
     def do_conflicts(self):
         self.log("Checking for divergent saves (local vs cloud)...")

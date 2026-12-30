@@ -158,6 +158,7 @@ mnemonics, system menu bar on macOS) + **3 quick-access buttons** (🔄 Sync now
 | **Tools** | Scan for saves… · Sync now (F5) · Status (dry-run) · Conflicts… · ☑ Auto-sync |
 | **Help** | Check for updates… · About Nuage |
 
+- **Right-click a folder** in the watched list opens a context menu: **Sync now** (that folder only), **Rename…** (F2), **Remove from list…** (Del).
 - **Scan for saves…** detects save folders → tick the ones to watch (already-watched folders are hidden, incl. renamed keys and nested paths); **Add folder…** adds one manually.
 - **Remove folder…** stops watching a folder (cloud copy is kept) + option to never suggest it again.
 - **Conflicts…** detects divergent saves (Steam Cloud-style) → pick which side to keep.
