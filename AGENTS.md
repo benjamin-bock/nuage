@@ -53,12 +53,18 @@ savesync/manifest.py   OPTIONAL Ludusavi manifest lookup (MIT): one-time downloa
 savesync/updater.py    self-update: GitHub release check at startup, SHA-256-verified
                        download, helper-script binary swap + relaunch (packaged builds only)
                        mini-YAML parser, JSON index cache, path-template expansion
-scripts/               fetch_rclone.py, make_icons.py (build-time tools; make_icons.py
-                       regenerates packaging/icons/ from the logo masters, stdlib only)
+scripts/               fetch_rclone.py, pack_rclone.py, make_icons.py (build-time tools;
+                       pack_rclone.py deflates the vendored rclone for Rust embedding;
+                       make_icons.py regenerates packaging/icons/ from the logo masters,
+                       stdlib only)
 packaging/             icons (app icon set app-*.png/app.ico + logo masters logo-only.png /
                        logo-complete.png — replace the masters and re-run make_icons.py to
                        rebrand), diagrams, autostart/task/service definitions
 tests/                 stdlib unittest tests (python -m unittest discover -s tests)
+rust/                  Rust rewrite (WIP): Cargo project, size-optimized release profile;
+                       rclone embedded deflated via `cargo build --release --features
+                       embed-rclone` (rust/build.rs + scripts/pack_rclone.py); config and
+                       log formats compatible with the Python app
 setup.bat / setup.sh   first-run setup (cloud provider, scan, autostart)
 ```
 

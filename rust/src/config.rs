@@ -97,7 +97,7 @@ impl Default for Config {
     }
 }
 
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         std::env::var_os("USERPROFILE")

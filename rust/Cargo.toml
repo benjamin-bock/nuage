@@ -9,10 +9,17 @@ license = "MIT"
 name = "nuage"
 path = "src/main.rs"
 
+[features]
+# Embed the deflated rclone binary into the exe (release packaging).
+# Dev builds (default) leave it out and resolve rclone from vendor/ or
+# PATH at runtime, like the Python app's find_rclone().
+embed-rclone = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
 opt-level = "z"       # optimize for binary size
