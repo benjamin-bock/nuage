@@ -13,6 +13,11 @@ degrades gracefully: the heuristic scanner keeps working without the manifest.
 Limitations: only directory-type entries are suggested (file/glob-of-files
 entries are left to the heuristic scanner), and games unknown to the manifest
 (repacks, emulators) fall back to heuristics.
+
+Heroic Games Launcher integration: installed games are read from Heroic's
+GamesConfig/*.json (local, read-only). For Windows games running under
+Wine/Proton on Linux, save path templates (<winAppData>, <winDocuments>…)
+are expanded inside the game's Wine prefix instead of the host filesystem.
 """
 from __future__ import annotations
 
@@ -302,7 +307,20 @@ def ensure_index(log=core.default_log) -> dict | None:
 PLACEHOLDER_RE = re.compile(r"<([a-zA-Z]+)>")
 
 
-def _expansion_context(base: Path | None, store_user_id: str | None) -> dict:
+def _expansion_context(base: Path | None, store_user_id: str | None,
+                       wine_prefix: Path | None = None) -> dict:
+    """Build the placeholder expansion context.
+
+    When `wine_prefix` is set (Heroic game running under Wine/Proton), Windows
+    placeholders (<winAppData>, <winDocuments>…) resolve inside the prefix's
+    C: drive instead of the host filesystem. Falls back to host context when
+    the prefix layout is unrecognised."""
+    if wine_prefix is not None:
+        wine_ctx = _wine_expansion_context(wine_prefix, base)
+        if wine_ctx:
+            if store_user_id:
+                wine_ctx["storeUserId"] = store_user_id
+            return wine_ctx
     home = Path.home()
     ctx = {"home": str(home), "osUserName": os.environ.get("USERNAME", "")}
     if core.system() == "Windows":
@@ -397,6 +415,127 @@ def _emu_appids() -> list[str]:
     return out
 
 
+def _heroic_config_dirs() -> list[Path]:
+    """Possible Heroic Games Launcher config directories (native + Flatpak)."""
+    home = Path.home()
+    s = core.system()
+    dirs: list[Path] = []
+    if s == "Windows":
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            dirs.append(Path(appdata) / "heroic")
+    elif s == "Darwin":
+        dirs.append(home / "Library" / "Application Support" / "heroic")
+    else:
+        dirs.append(core._xdg("XDG_CONFIG_HOME", home / ".config") / "heroic")
+        dirs.append(home / ".var" / "app" /
+                     "com.heroicgameslauncher.hgl" / "config" / "heroic")
+    return [d for d in dirs if d.is_dir()]
+
+
+def _heroic_installed_games(config_dirs: list[Path] | None = None) -> list[dict]:
+    """Games installed via Heroic Games Launcher, read from GamesConfig/*.json.
+
+    Each JSON file describes one game: appName, title, install_path, store,
+    runner (wine/proton/native), winePrefix. Read-only; missing/malformed
+    files are skipped. `config_dirs` is injectable for tests."""
+    if config_dirs is None:
+        config_dirs = _heroic_config_dirs()
+    games: list[dict] = []
+    seen: set[str] = set()
+    for cfg_dir in config_dirs:
+        gc = cfg_dir / "GamesConfig"
+        if not gc.is_dir():
+            continue
+        try:
+            files = list(gc.glob("*.json"))
+        except OSError:
+            continue
+        for f in files:
+            try:
+                data = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            app_name = str(data.get("appName") or f.stem)
+            if app_name in seen:
+                continue
+            title = str(data.get("title") or "").strip()
+            install_path = str(data.get("install_path") or "").strip()
+            if not title or not install_path:
+                continue
+            install = Path(install_path).expanduser()
+            if not install.is_dir():
+                continue
+            seen.add(app_name)
+            games.append({
+                "appName": app_name,
+                "name": title,
+                "base": install,
+                "store": str(data.get("store") or ""),
+                "runner": str(data.get("runner") or ""),
+                "winePrefix": (Path(str(data["winePrefix"])).expanduser()
+                               if data.get("winePrefix") else None),
+                "store_user_id": None,
+            })
+    return games
+
+
+def _wine_drive_c(wine_prefix: Path) -> Path | None:
+    """Locate the C: drive inside a Wine/Proton prefix.
+
+    Proton layout:  <prefix>/pfx/drive_c
+    Plain Wine:     <prefix>/drive_c
+    Returns None when neither exists."""
+    for candidate in (wine_prefix / "pfx" / "drive_c",
+                      wine_prefix / "drive_c"):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _wine_prefix_users(drive_c: Path) -> list[Path]:
+    """User profile directories inside a Wine prefix's C: drive."""
+    users_dir = drive_c / "users"
+    if not users_dir.is_dir():
+        return []
+    try:
+        return [u for u in users_dir.iterdir()
+                if u.is_dir() and u.name.lower() not in ("public", "default")]
+    except OSError:
+        return []
+
+
+def _wine_expansion_context(wine_prefix: Path, base: Path | None) -> dict:
+    """Expansion context mapping Windows placeholders into a Wine prefix.
+
+    <winAppData>, <winLocalAppData>, <winDocuments> etc. resolve inside
+    <prefix>/pfx/drive_c/users/<user>/ instead of the host filesystem.
+    Returns an empty dict when the prefix layout is unrecognised."""
+    drive_c = _wine_drive_c(wine_prefix)
+    if drive_c is None:
+        return {}
+    users = _wine_prefix_users(drive_c)
+    if not users:
+        return {}
+    ctx: dict = {"root": str(drive_c.anchor) if drive_c.anchor else ""}
+    if base is not None:
+        ctx["base"] = str(base)
+    # Use the first non-public user profile (typically the only one)
+    user = users[0]
+    ctx["home"] = str(user)
+    ctx["osUserName"] = user.name
+    ctx["winAppData"] = str(user / "AppData" / "Roaming")
+    ctx["winLocalAppData"] = str(user / "AppData" / "Local")
+    ctx["winDocuments"] = str(user / "Documents")
+    ctx["winProgramData"] = str(drive_c / "ProgramData")
+    ctx["winDir"] = str(drive_c / "windows")
+    ctx["winPublic"] = str(users[0].parent / "Public") if users else ""
+    # storeUserId: not applicable inside a prefix
+    return ctx
+
+
 def _root_for(p: Path) -> Path:
     ps = str(p).lower()
     for r in core.scan_roots() + core.install_roots():
@@ -407,9 +546,14 @@ def _root_for(p: Path) -> Path:
 
 # ------------------------------------------------------------- suggest ----
 
-def suggest(cfg: dict, log=core.default_log) -> list[tuple[Path, Path]]:
+def suggest(cfg: dict, log=core.default_log,
+            heroic_games: list[dict] | None = None) -> list[tuple[Path, Path]]:
     """Suggest save folders from the manifest for games installed on this PC.
-    Returns [(root, path)] like core.scan(); never raises."""
+    Returns [(root, path)] like core.scan(); never raises.
+
+    Sources: Steam (appid/name), Steam emulators (appid), and Heroic Games
+    Launcher (name match, Wine prefix aware). `heroic_games` is injectable
+    for tests; when None, Heroic's GamesConfig is read from disk."""
     try:
         index = ensure_index(log)
     except Exception as e:
@@ -421,11 +565,12 @@ def suggest(cfg: dict, log=core.default_log) -> list[tuple[Path, Path]]:
     out: list[tuple[Path, Path]] = []
     seen = set()
 
-    def add(game_name: str, base: Path | None, store_user_id: str | None) -> bool:
+    def add(game_name: str, base: Path | None, store_user_id: str | None,
+            wine_prefix: Path | None = None) -> bool:
         entry = entries.get(game_name)
         if not entry:
             return False
-        ctx = _expansion_context(base, store_user_id)
+        ctx = _expansion_context(base, store_user_id, wine_prefix=wine_prefix)
         for template, tags in entry["files"]:
             if tags and "save" not in tags:
                 continue  # config-only entry
@@ -458,6 +603,22 @@ def suggest(cfg: dict, log=core.default_log) -> list[tuple[Path, Path]]:
     for appid in _emu_appids():
         name = by_appid.get(appid)
         if name and add(name, None, None):
+            return out
+
+    # 3) Heroic Games Launcher: match by normalized name, Wine prefix aware
+    if heroic_games is None:
+        heroic_games = _heroic_installed_games()
+    for game in heroic_games:
+        name = by_name.get(_norm(game["name"]))
+        if not name:
+            continue
+        wine_prefix = game.get("winePrefix")
+        # Only use the Wine prefix when the runner is Wine/Proton
+        runner = game.get("runner", "").lower()
+        if runner not in ("wine", "proton", ""):
+            wine_prefix = None
+        if add(name, game["base"], game.get("store_user_id"),
+               wine_prefix=wine_prefix):
             return out
 
     return out

@@ -143,9 +143,11 @@ class SuggestTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         self._orig = {k: getattr(manifest, k) for k in
-                      ("ensure_index", "_steam_installed_games", "_emu_appids", "_root_for")}
+                      ("ensure_index", "_steam_installed_games", "_emu_appids",
+                       "_root_for", "_heroic_installed_games")}
         manifest._root_for = lambda p: p.parent
         manifest._emu_appids = lambda: []
+        manifest._heroic_installed_games = lambda: []
 
     def tearDown(self):
         for k, v in self._orig.items():
