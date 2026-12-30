@@ -24,6 +24,9 @@ via `rclone bisync`. Python + Tkinter GUI + optional Windows system-tray icon.
 - **Log to disk.** User-visible operations go through `default_log` / `app_log`
   (console + `%APPDATA%\savesync\nuage.log`, rotated at 2 MB) so errors stay
   visible in tray mode. The GUI's `App.log` already calls `core.app_log`.
+- **Network is opt-in.** The only outbound request is the one-time manifest
+  download in `savesync/manifest.py`, gated behind the `manifest_lookup` config
+  (default off). Never add telemetry or per-game lookups.
 - Keep the app usable as **just a tray icon**: auto-sync starts with the app,
   closing the window minimizes to the tray, and every common action is reachable
   from the tray menu.
@@ -38,6 +41,8 @@ savesync/core.py       config (+ atomic writes, .bak backup), rclone wrapper (hi
 savesync/cli.py        argparse CLI (init, scan, add, remove, list, sync, watch...)
 savesync/gui.py        Tkinter GUI (settings, scan dialog, folder list, log pane)
 savesync/tray.py       Windows tray icon (ctypes + Shell_NotifyIconW); no-op stub elsewhere
+savesync/manifest.py   OPTIONAL Ludusavi manifest lookup (MIT): one-time download, stdlib
+                       mini-YAML parser, JSON index cache, path-template expansion
 scripts/               fetch_rclone.py, make_icons.py (build-time tools)
 packaging/             icons, diagrams, autostart/task/service definitions
 tests/                 stdlib unittest tests (python -m unittest discover -s tests)

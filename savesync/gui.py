@@ -88,6 +88,8 @@ class SettingsDialog(tk.Toplevel):
              "taskbar ^ icon; Exit in its menu quits for real"),
             ("Start minimized in the tray (Windows)", "start_minimized",
              "no window on launch — just the tray icon (requires minimize to tray)"),
+            ("Use online save database (Ludusavi manifest)", "manifest_lookup",
+             "MIT database of save locations; downloads ~18 MB once, then offline"),
         ]
         self.bvars = {}
         for j, (label, key, hint) in enumerate(bools):

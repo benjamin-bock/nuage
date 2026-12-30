@@ -79,6 +79,7 @@ DEFAULTS = {
     "autostart": False,            # launch the app at login (see set_autostart)
     "minimize_to_tray": True,      # close button -> system tray (Windows) instead of quitting
     "start_minimized": False,      # launch straight into the tray, no window (Windows)
+    "manifest_lookup": False,      # opt-in: Ludusavi manifest (MIT) save-location database
     "folders": [],                 # [{key, path, resynced}]
 }
 
@@ -852,7 +853,7 @@ def _is_blocked(root: Path, p: Path) -> bool:
     return any(b in part for part in parts for b in BLOCK_PATTERNS)
 
 
-def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
+def scan(cfg: dict | None = None, log=default_log) -> list[tuple[Path, Path]]:
     """Returns [(root, detected_folder), ...] (depth 2 under each root)."""
     cfg = cfg if cfg is not None else load_config()
     found = []
@@ -919,6 +920,13 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
     found.extend(_emu_save_roots())
     # Tequila launcher saves (%APPDATA%\app.tequila.launcher\data\<appid>\saves)
     found.extend(_tequila_save_roots())
+    # optional save-location database (Ludusavi manifest, MIT) — opt-in
+    if cfg.get("manifest_lookup"):
+        try:
+            from . import manifest
+            found.extend(manifest.suggest(cfg, log=log))
+        except Exception as e:
+            log(f"manifest lookup failed (continuing without it): {e}")
     # dedupe + exclude our own config dir (its name contains "save")
     conf = config_dir().resolve()
     seen = set()

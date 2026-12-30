@@ -35,6 +35,11 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 - **True sync, not just backup** (rclone `bisync`): changes, renames **and deletions** propagate both ways (PC ↔ cloud).
   Conflicts (file changed on both sides) → the newest wins, the loser is kept as `*.conflictN`. No data loss.
 - **Automatic save-folder detection** per OS (see [Where saves are looked for](#where-saves-are-looked-for)).
+- **Optional save-location database** (off by default): the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest)
+  (MIT license) maps ~54k games to their save folders. Enable *Use online save database* in
+  Settings — it downloads ~18 MB **once** (cached 7 days), then works fully offline; suggestions
+  are matched from your installed Steam app ids and emulator folders. Local heuristics remain
+  the fallback for anything the manifest doesn't know (repacks, emulators).
 - **Auto-sync (background)**: pushes to the cloud ~3 s after your saves change (e.g. when you
   stop playing), pulls cloud changes down, and runs a **periodic two-way sync every X** —
   *5 minutes by default (recommended)*, adjustable in Settings (1 min … 3 h).
@@ -211,6 +216,7 @@ Config file (JSON):
 | `autostart` | launch the app at login (default `false`; set via Settings or `setup.bat`) |
 | `minimize_to_tray` | close button minimizes to the system tray instead of quitting, Windows only (default `true`) |
 | `start_minimized` | launch straight into the tray icon, no window, Windows only (default `false`; requires `minimize_to_tray`) |
+| `manifest_lookup` | opt-in Ludusavi manifest (MIT) lookup: downloads the save-location database once, then offline (default `false`) |
 
 ## Automation
 
