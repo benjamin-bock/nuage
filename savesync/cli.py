@@ -63,7 +63,7 @@ def cmd_add(args) -> int:
 
 
 def cmd_remove(args) -> int:
-    core.remove_folder(args.key)
+    core.remove_folder(args.key, ignore=args.ignore)
     return 0
 
 
@@ -112,8 +112,36 @@ def cmd_status(args) -> int:
 
 
 def cmd_conflicts(args) -> int:
+    """Show both *.conflictN files (rclone) and divergent saves (Steam Cloud-style)."""
     core.list_conflicts()
+    print()
+    cfg = core.load_config()
+    divs = core.scan_divergences(cfg)
+    if divs:
+        print("Divergent saves (both sides changed):")
+        for key, d in divs.items():
+            import time as _time
+            lm = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(d["local"]["latest_mtime"]))
+            rm = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(d["remote"]["latest_mtime"]))
+            print(f"  [{key}]")
+            print(f"    local:  {d['local']['file_count']} files, last modified {lm}")
+            print(f"    cloud:  {d['remote']['file_count']} files, last modified {rm}")
+            if d["conflicting_files"]:
+                print(f"    conflicting: {', '.join(d['conflicting_files'][:5])}")
+        print()
+        print("Resolve with: resolve <key> <local|cloud>")
     return 0
+
+
+def cmd_resolve(args) -> int:
+    cfg = core.load_config()
+    folder = next((f for f in cfg.get("folders", []) if f.get("key") == args.key), None)
+    if folder is None:
+        print(f"ERROR: unknown key: {args.key}")
+        return 1
+    keep = "remote" if args.side == "cloud" else args.side
+    result = core.resolve_divergence(cfg, folder, keep)
+    return 0 if result["ok"] else 1
 
 
 def cmd_resync(args) -> int:
@@ -150,6 +178,22 @@ def cmd_games(args) -> int:
     for exe, key in sorted(mapping.items(), key=lambda kv: (kv[1], kv[0])):
         running = "  <-- RUNNING" if exe in procs else ""
         print(f"  [{key}] {exe}{running}")
+    return 0
+
+
+def cmd_quota(args) -> int:
+    cfg = core.load_config()
+    q = core.check_quota(cfg, max_age_sec=0)  # force refresh
+    if not q:
+        print("Quota information unavailable for this backend.")
+        return 1
+    where = "Cloud quota" if q["source"] == "cloud" else "Disk holding the sync folder"
+    print(f"{where}: {core.fmt_bytes(q['used'])} used"
+          + (f" / {core.fmt_bytes(q['total'])} total" if q.get("total") else "")
+          + (f" ({q['pct']:.0f}%)" if q.get("pct") is not None else ""))
+    if q.get("free") is not None:
+        print(f"Free: {core.fmt_bytes(q['free'])}")
+    core.log_quota_warning(q, log=print)
     return 0
 
 
@@ -196,6 +240,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pr = sub.add_parser("remove", help="remove a folder")
     pr.add_argument("key")
+    pr.add_argument("--ignore", action="store_true",
+                    help="also ignore the path in future scans")
     pr.set_defaults(func=cmd_remove)
 
     pvn = sub.add_parser("rename", help="rename a key (moves the cloud folder too)")
@@ -208,7 +254,11 @@ def build_parser() -> argparse.ArgumentParser:
     psy.add_argument("--dry-run", action="store_true")
     psy.set_defaults(func=cmd_sync)
     sub.add_parser("status", help="dry-run: what would change").set_defaults(func=cmd_status)
-    sub.add_parser("conflicts", help="list *.conflictN files").set_defaults(func=cmd_conflicts)
+    sub.add_parser("conflicts", help="list *.conflictN files + divergent saves").set_defaults(func=cmd_conflicts)
+    pres = sub.add_parser("resolve", help="resolve a divergence: keep local or cloud version")
+    pres.add_argument("key")
+    pres.add_argument("side", choices=["local", "cloud", "remote"])
+    pres.set_defaults(func=cmd_resolve)
     pre = sub.add_parser("resync", help="force an initial resync")
     pre.add_argument("key", nargs="?", default=None)
     pre.set_defaults(func=cmd_resync)
@@ -221,6 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     pge.add_argument("exe", nargs="*", help="e.g. terraria.exe (comma not needed, space-separated)")
     pge.set_defaults(func=cmd_game_exe)
     sub.add_parser("games", help="show the exe -> folder detection map + running games").set_defaults(func=cmd_games)
+    sub.add_parser("quota", help="show cloud/disk storage usage").set_defaults(func=cmd_quota)
     return p
 
 

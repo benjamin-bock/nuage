@@ -41,6 +41,19 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 
 - **True sync, not just backup** (rclone `bisync`): changes, renames **and deletions** propagate both ways (PC ↔ cloud).
   Conflicts (file changed on both sides) → the newest wins, the loser is kept as `*.conflictN`. No data loss.
+- **Steam Cloud-style conflict resolution** (⚠ Conflicts): when both sides changed independently
+  (played on two PCs without syncing), Nuage shows both saves side by side with their
+  last-modified dates and lets you pick which version to keep — local or cloud.
+- **Online games are skipped automatically**: titles whose progress lives on publisher
+  servers (Fortnite, Valorant, CS, Rocket League…) are never suggested by scans and are
+  dropped by **🧹 Clean** — their local folders are pointless to sync and can waste
+  gigabytes. Removing any folder offers **"Don't suggest this folder again"** (persisted
+  in `ignored_paths`); a manual **➕ Add** still works if you really want it.
+- **Storage quota warnings**: before each sync Nuage checks the backend usage and warns
+  when it is ≥ 90% full; rclone "insufficient storage" errors get a clear FULL STORAGE
+  warning. Real rclone remotes report their cloud quota (`rclone about`); `*-local`
+  backends report the host disk (the provider's cloud quota needs OAuth and is not
+  readable). CLI: `quota`.
 - **Automatic save-folder detection** per OS (see [Where saves are looked for](#where-saves-are-looked-for)).
 - **Optional save-location database** (off by default): the [Ludusavi manifest](https://github.com/mtkennerly/ludusavi-manifest)
   (MIT license) maps ~54k games to their save folders. Enable *Use online save database* in
@@ -125,8 +138,9 @@ Linux/macOS one-liner setup: `sh setup.sh`.
 |---|---|
 | 🔎 Scan | detect save folders → tick the ones to watch |
 | ➕ Add… | add a folder manually |
-| ➖ Remove | stop watching a folder (cloud copy is kept) |
+| ➖ Remove | stop watching a folder (cloud copy is kept) + option to never suggest it again |
 | 🔄 Sync now | bidirectional sync immediately |
+| ⚠ Conflicts | detect divergent saves (Steam Cloud-style) → pick which side to keep |
 | 👁 Status | dry-run: what would change |
 | 🧹 Clean | drop false positives / deleted paths from the watch list |
 | ▶ Auto-sync / ⏹ Stop | sync on every file change + periodic sync |
@@ -147,12 +161,14 @@ instead of quitting (disable with *Minimize to tray on close* in Settings); use 
 python savesync.py --cli init                 # interactive configuration
 python savesync.py --cli scan [--auto]        # detect (and optionally add) save folders
 python savesync.py --cli add "<path>"         # watch a folder manually
-python savesync.py --cli remove "<key>"       # stop watching
+python savesync.py --cli remove "<key>"       # stop watching (--ignore: never suggest again)
 python savesync.py --cli rename "<old>" "<new>" # rename a key (moves the cloud folder too)
 python savesync.py --cli list                 # list watched folders
 python savesync.py --cli sync                 # sync now
 python savesync.py --cli status               # dry-run
-python savesync.py --cli conflicts            # list *.conflictN
+python savesync.py --cli conflicts            # list *.conflictN + divergent saves
+python savesync.py --cli resolve "<key>" <local|cloud>  # pick which side to keep
+python savesync.py --cli quota                # show cloud/disk storage usage
 python savesync.py --cli resync ["<key>"]     # force an initial resync
 python savesync.py --cli clean                # remove false positives
 python savesync.py --cli watch                # continuous auto-sync (+ game detection)
@@ -309,6 +325,20 @@ push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
 - **Will it delete my saves?** No. Deletions only propagate if *you* delete files locally.
   On a conflict (same file changed on both PCs) the newest wins and the other version is kept
   as `*.conflictN` — check with `conflicts` / the GUI.
+- **What if I played on two PCs without syncing?** Click **⚠ Conflicts** (GUI) or run
+  `conflicts` (CLI): Nuage compares local vs cloud and shows both sides side by side with
+  their last-modified dates — like Steam Cloud. Pick **Keep local** or **Keep cloud** and
+  the losing side is renamed to a `.bak.<timestamp>` sibling (never deleted), the winning
+  side is copied into place, then a clean resync rebuilds the baseline.
+- **Why are Fortnite / Valorant / CS not detected?** These are online-only games whose
+  progress lives on publisher servers — syncing their local folders is pointless and can
+  fill your quota (Fortnite replays alone can take gigabytes). Nuage skips them
+  automatically. Any other folder can be excluded permanently via **➖ Remove** →
+  *"Don't suggest this folder again"*.
+- **My cloud filled up and syncs stopped.** Nuage warns at ≥ 90% usage and flags
+  "insufficient storage" errors clearly. Check `quota` (CLI) or the status bar. Note:
+  with `onedrive-local` the shown usage is your **disk**, not the OneDrive cloud quota
+  (readable only via OAuth) — the OneDrive client itself notifies when the cloud is full.
 - **Is it safe / private?** Saves go only to *your* cloud account. See [SECURITY.md](SECURITY.md)
   (incl. how to encrypt with an rclone `crypt` remote).
 - **Work/school OneDrive gives `AADSTS700016`?** Use `onedrive-local` — see [Troubleshooting](#troubleshooting).
