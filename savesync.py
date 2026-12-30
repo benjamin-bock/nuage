@@ -9,6 +9,13 @@ import sys
 
 
 def main() -> int:
+    try:
+        # Boot marker for the self-update helper: proves Python + app code
+        # actually started, so the helper can verify (and retry) the restart.
+        from savesync.updater import write_boot_marker
+        write_boot_marker()
+    except Exception:
+        pass  # best-effort: without the marker the helper still retries blindly
     args = sys.argv[1:]
     if args and args[0] == "gui":
         from savesync.gui import main as gui_main

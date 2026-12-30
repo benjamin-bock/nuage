@@ -5,7 +5,10 @@ release exists the user is asked. On accept, the platform binary is downloaded
 to a temp dir (SHA-256 verified against the release's SHA256SUMS.txt when
 present), then apply_update() writes a small helper script that waits for this
 process to exit, replaces the running binary and relaunches it — a running
-executable cannot overwrite itself, hence the helper.
+executable cannot overwrite itself, hence the helper. The relaunch is verified:
+the app drops a boot marker next to its binary once Python has started, and the
+helper retries the launch when the first boot fails (an AV still scanning the
+freshly written binary can break a onefile boot — "Failed to load Python DLL").
 
 Network: one GET on the GitHub releases API per startup (opt-out via the
 "update_check" config, default ON) plus the binary download on user accept.
@@ -36,6 +39,15 @@ USER_AGENT = "Nuage (https://github.com/benjamin-bock/nuage)"
 CHECK_TIMEOUT_SEC = 10
 DOWNLOAD_TIMEOUT_SEC = 120
 CHECKSUMS_NAME = "SHA256SUMS.txt"
+
+# Restart-helper timings (seconds). The settle delay lets an AV finish scanning
+# the freshly written binary before the first launch; the boot wait is how long
+# the helper waits for the app's boot marker per launch attempt.
+HELPER_SETTLE_SEC = 10
+HELPER_BOOT_WAIT_SEC = 25
+HELPER_LAUNCH_TRIES = 3
+HELPER_RETRY_DELAY_SEC = 5
+BOOT_MARKER_SUFFIX = ".started"
 
 
 class UpdateError(Exception):
@@ -240,16 +252,48 @@ def current_binary() -> Path | None:
     return Path(sys.executable) if can_self_update() else None
 
 
+def boot_marker_path(executable: str | Path) -> Path:
+    """File the packaged app drops next to its binary once Python and the app
+    code have actually started. The update helper waits for it to confirm the
+    restart: a onefile boot can fail while an AV is still scanning the freshly
+    written binary ("Failed to load Python DLL"), and the helper must know."""
+    return Path(str(executable) + BOOT_MARKER_SUFFIX)
+
+
+def write_boot_marker(executable: str | None = None,
+                      frozen: bool | None = None) -> Path | None:
+    """Best-effort boot marker for the update helper; no-op when running from
+    source or when the binary's folder is not writable."""
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    if not frozen:
+        return None
+    if executable is None:
+        executable = sys.executable
+    if not executable:
+        return None
+    try:
+        marker = boot_marker_path(executable)
+        marker.write_text(__version__ + "\n", encoding="utf-8")
+        return marker
+    except OSError:
+        return None
+
+
 def _write_helper_windows(directory: Path, new_binary: Path, target: Path) -> Path:
     """cmd helper: retry the copy until the running exe exits (a running exe is
-    locked), then relaunch. Capped at ~30 s so a real failure cannot loop forever."""
+    locked), then relaunch — waiting for the AV to settle on the fresh binary
+    and verifying the boot via the app's marker file, with bounded retries (a
+    failed onefile boot shows a modal error box, so the stuck process is killed
+    before each retry)."""
     script = directory / "nuage-update.cmd"
-    script.write_text(
+    script.write_bytes((
         "@echo off\r\n"
         "setlocal\r\n"
         "rem Nuage self-update helper — deletes itself when done.\r\n"
         f"set \"NEW={new_binary}\"\r\n"
         f"set \"TARGET={target}\"\r\n"
+        f"set \"MARKER={target}{BOOT_MARKER_SUFFIX}\"\r\n"
         "set /a TRIES=0\r\n"
         ":retry\r\n"
         "copy /y \"%NEW%\" \"%TARGET%\" >nul 2>&1\r\n"
@@ -259,42 +303,91 @@ def _write_helper_windows(directory: Path, new_binary: Path, target: Path) -> Pa
         "ping -n 2 127.0.0.1 >nul 2>&1\r\n"  # ~1 s sleep; `timeout` needs a console
         "goto retry\r\n"
         ":ok\r\n"
+        "rem Let the AV finish scanning the fresh binary before the first launch.\r\n"
+        f"ping -n {HELPER_SETTLE_SEC + 1} 127.0.0.1 >nul 2>&1\r\n"
+        "set /a LAUNCH=0\r\n"
+        ":launch\r\n"
+        "del /q \"%MARKER%\" >nul 2>&1\r\n"
         "start \"\" \"%TARGET%\"\r\n"
-        "del \"%~f0\"\r\n"
+        "set /a WAIT=0\r\n"
+        ":wait\r\n"
+        "if exist \"%MARKER%\" goto success\r\n"
+        "set /a WAIT+=1\r\n"
+        f"if %WAIT% geq {HELPER_BOOT_WAIT_SEC} goto bootfail\r\n"
+        "ping -n 2 127.0.0.1 >nul 2>&1\r\n"
+        "goto wait\r\n"
+        ":bootfail\r\n"
+        "rem Boot did not complete (AV still scanning?): kill the stuck process, retry.\r\n"
+        "set /a LAUNCH+=1\r\n"
+        f"if %LAUNCH% geq {HELPER_LAUNCH_TRIES} goto fail\r\n"
+        "for %%F in (\"%TARGET%\") do taskkill /F /IM \"%%~nxF\" >nul 2>&1\r\n"
+        f"ping -n {HELPER_RETRY_DELAY_SEC + 1} 127.0.0.1 >nul 2>&1\r\n"
+        "goto launch\r\n"
+        ":success\r\n"
+        "del /q \"%MARKER%\" >nul 2>&1\r\n"
+        "rem Self-delete via a detached child: deleting the running batch file\r\n"
+        "rem mid-read makes cmd abort with 'batch file not found' and exit 1.\r\n"
+        "start /b \"\" cmd /c \"ping -n 3 127.0.0.1 >nul & del \"\"%~f0\"\"\" >nul 2>&1\r\n"
         "exit /b 0\r\n"
         ":fail\r\n"
         "copy /y \"%NEW%\" \"%TARGET%.new\" >nul 2>&1\r\n"
-        "exit /b 1\r\n",
-        encoding="utf-8")
+        "start /b \"\" cmd /c \"ping -n 3 127.0.0.1 >nul & del \"\"%~f0\"\"\" >nul 2>&1\r\n"
+        "exit /b 1\r\n").encode("utf-8"))
     return script
 
 
 def _write_helper_posix(directory: Path, pid: int, new_binary: Path,
                         target: Path) -> Path:
     """sh helper: wait for the process to exit, atomic rename over the old
-    binary (POSIX allows replacing a running executable), relaunch."""
+    binary (POSIX allows replacing a running executable), then relaunch with
+    the same settle delay, boot-marker verification and bounded retries."""
     script = directory / "nuage-update.sh"
-    script.write_text(
+    script.write_bytes((
         "#!/bin/sh\n"
         "# Nuage self-update helper — deletes itself when done.\n"
         f"PID={pid}\n"
         f"NEW='{new_binary}'\n"
         f"TARGET='{target}'\n"
+        f"MARKER='{target}{BOOT_MARKER_SUFFIX}'\n"
         "i=0\n"
         "while kill -0 \"$PID\" 2>/dev/null; do\n"
         "  i=$((i+1)); [ \"$i\" -ge 30 ] && break\n"
         "  sleep 1\n"
         "done\n"
-        "sleep 1\n"
         "if mv -f \"$NEW\" \"$TARGET\" 2>/dev/null; then\n"
         "  chmod +x \"$TARGET\" 2>/dev/null\n"
-        "  nohup \"$TARGET\" >/dev/null 2>&1 &\n"
+        f"  sleep {HELPER_SETTLE_SEC}\n"
+        "  attempt=0\n"
+        f"  while [ \"$attempt\" -lt {HELPER_LAUNCH_TRIES} ]; do\n"
+        "    attempt=$((attempt+1))\n"
+        "    rm -f \"$MARKER\"\n"
+        "    nohup \"$TARGET\" >/dev/null 2>&1 &\n"
+        "    APP_PID=$!\n"
+        "    wait=0\n"
+        f"    while [ \"$wait\" -lt {HELPER_BOOT_WAIT_SEC} ]; do\n"
+        "      [ -f \"$MARKER\" ] && break\n"
+        "      wait=$((wait+1))\n"
+        "      sleep 1\n"
+        "    done\n"
+        "    if [ -f \"$MARKER\" ]; then\n"
+        "      rm -f \"$MARKER\"\n"
+        "      rm -f \"$0\"\n"
+        "      exit 0\n"
+        "    fi\n"
+        "    # Boot did not complete: kill the stuck process and retry.\n"
+        "    kill -9 \"$APP_PID\" 2>/dev/null\n"
+        "    pkill -9 -f \"$TARGET\" 2>/dev/null\n"
+        f"    sleep {HELPER_RETRY_DELAY_SEC}\n"
+        "  done\n"
+        "  # Boot never completed; the target already holds the new binary,\n"
+        "  # the user can start it manually.\n"
         "  rm -f \"$0\"\n"
+        "  exit 1\n"
         "else\n"
         "  cp -f \"$NEW\" \"$TARGET.new\" 2>/dev/null\n"
+        "  rm -f \"$0\"\n"
         "  exit 1\n"
-        "fi\n",
-        encoding="utf-8")
+        "fi\n").encode("utf-8"))
     return script
 
 
@@ -328,5 +421,6 @@ def apply_update(new_binary: Path, log=core.default_log) -> bool:
         log(f"Could not start the update helper: {e}")
         return False
     log(f"Update helper started: the app will restart into {target.name} "
-        "as soon as it exits.")
+        "as soon as it exits; the helper verifies the boot and retries if the "
+        "first launch fails (an AV can still be scanning the fresh binary).")
     return True

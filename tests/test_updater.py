@@ -229,6 +229,13 @@ class ApplyUpdateTests(unittest.TestCase):
         self.assertIn(str(target), content)
         self.assertIn(":retry", content)  # waits for the running exe to unlock
         self.assertIn("geq 30", content)  # ... with a bounded retry count
+        self.assertIn(".started", content)  # boot marker the app writes
+        self.assertIn("if exist \"%MARKER%\"", content)  # helper waits for it
+        self.assertIn("taskkill", content)  # stuck error-box process is killed
+        self.assertIn(f"geq {updater.HELPER_LAUNCH_TRIES}", content)  # bounded launches
+        self.assertIn(f"geq {updater.HELPER_BOOT_WAIT_SEC}", content)  # bounded boot wait
+        self.assertIn(f"ping -n {updater.HELPER_SETTLE_SEC + 1}", content)  # AV settle delay
+        self.assertIn('start /b "" cmd /c', content)  # detached self-delete (clean exit code)
 
     def test_posix_helper_script_content(self):
         new = self.tmp / "Nuage-new"
@@ -240,6 +247,10 @@ class ApplyUpdateTests(unittest.TestCase):
         self.assertIn(str(new), content)
         self.assertIn(str(target), content)
         self.assertIn("mv -f", content)
+        self.assertIn("MARKER=", content)  # boot marker verification
+        self.assertIn("[ -f \"$MARKER\" ]", content)
+        self.assertIn(f"sleep {updater.HELPER_SETTLE_SEC}", content)  # AV settle delay
+        self.assertIn(f"[ \"$attempt\" -lt {updater.HELPER_LAUNCH_TRIES} ]", content)
 
     def test_apply_launches_detached_helper(self):
         new = self.tmp / "Nuage-new.exe"
@@ -255,6 +266,39 @@ class ApplyUpdateTests(unittest.TestCase):
             args, kwargs = popen.call_args
             self.assertEqual(args[0][:2], ["cmd", "/c"])
             self.assertIn("creationflags", kwargs)
+
+
+class BootMarkerTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_boot_marker_path(self):
+        self.assertEqual(updater.boot_marker_path(self.tmp / "Nuage.exe"),
+                         self.tmp / "Nuage.exe.started")
+
+    def test_write_marker_noop_from_source(self):
+        exe = self.tmp / "Nuage.exe"
+        self.assertIsNone(updater.write_boot_marker(executable=str(exe), frozen=False))
+        self.assertFalse((self.tmp / "Nuage.exe.started").exists())
+
+    def test_write_marker_frozen(self):
+        exe = self.tmp / "Nuage.exe"
+        marker = updater.write_boot_marker(executable=str(exe), frozen=True)
+        self.assertEqual(marker, self.tmp / "Nuage.exe.started")
+        self.assertEqual(marker.read_text(encoding="utf-8").strip(),
+                         updater.__version__)
+
+    def test_write_marker_unwritable_is_best_effort(self):
+        bad = self.tmp / "no" / "such" / "dir" / "Nuage.exe"
+        self.assertIsNone(updater.write_boot_marker(executable=str(bad), frozen=True))
+
+    def test_entry_point_writes_boot_marker(self):
+        entry = Path(__file__).resolve().parent.parent / "savesync.py"
+        self.assertIn("write_boot_marker", entry.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

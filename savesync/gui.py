@@ -1129,7 +1129,8 @@ class App(tk.Tk):
         if not messagebox.askyesno(
                 "Nuage — update ready",
                 f"Nuage {info.get('tag')} has been downloaded.\n\n"
-                "Restart now to install it? Nuage closes and reopens automatically."):
+                "Restart now to install it? Nuage closes and reopens automatically "
+                "(verified restart, up to ~1 minute)."):
             self.log("Update canceled — you will be prompted again at the next start.")
             return
         if updater.apply_update(path, log=self.log):
