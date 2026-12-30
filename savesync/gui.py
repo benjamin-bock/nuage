@@ -91,6 +91,10 @@ class SettingsDialog(tk.Toplevel):
              "no window on launch — just the tray icon (requires minimize to tray)"),
             ("Use online save database (Ludusavi manifest)", "manifest_lookup",
              "MIT database of save locations; downloads ~18 MB once, then offline"),
+            ("Detect running games (session sync)", "game_watch",
+             "fetch saves when a watched game launches, push them when it exits"),
+            ("Show the game confirmation toast", "game_toast",
+             "small always-on-top window when a watched game starts/stops"),
         ]
         self.bvars = {}
         for j, (label, key, hint) in enumerate(bools):
@@ -148,6 +152,153 @@ class ScanDialog(tk.Toplevel):
         self.destroy()
 
 
+class Toast(tk.Toplevel):
+    """Small always-on-top notification (NVIDIA Alt+Z style): top-right corner
+    of the screen, auto-dismisses after a few seconds, click to dismiss.
+    Used to reassure the player that Nuage is watching the launched game."""
+
+    WIDTH, HEIGHT = 340, 96
+    DISMISS_MS = 6000
+    BG = "#1e1e2e"
+    FG_TITLE = "#89dceb"
+    FG_OK = "#a6e3a1"
+    FG_ERR = "#f38ba8"
+
+    def __init__(self, master, title: str, text: str, ok: bool = True):
+        super().__init__(master)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        try:
+            self.attributes("-toolwindow", True)  # no taskbar entry (Windows)
+        except tk.TclError:
+            pass
+        x = max(0, self.winfo_screenwidth() - self.WIDTH - 24)
+        self.geometry(f"{self.WIDTH}x{self.HEIGHT}+{x}+48")
+        self.configure(bg=self.BG)
+        self._after_id = None
+        frame = tk.Frame(self, bg=self.BG, padx=14, pady=10)
+        frame.pack(fill="both", expand=True)
+        self.title_lbl = tk.Label(frame, text=title, bg=self.BG, fg=self.FG_TITLE,
+                                  font=("Segoe UI", 10, "bold"), anchor="w")
+        self.title_lbl.pack(fill="x")
+        self.text_lbl = tk.Label(frame, text=text, bg=self.BG,
+                                 fg=self.FG_OK if ok else self.FG_ERR,
+                                 font=("Segoe UI", 9), anchor="w", justify="left",
+                                 wraplength=self.WIDTH - 34)
+        self.text_lbl.pack(fill="x", pady=(5, 0))
+        for w in (self, frame, self.title_lbl, self.text_lbl):
+            w.bind("<Button-1>", lambda e: self.dismiss())
+        self._schedule_dismiss()
+
+    def set_text(self, text: str, ok: bool = True, title: str | None = None):
+        if title is not None:
+            self.title_lbl.config(text=title)
+        self.text_lbl.config(text=text, fg=self.FG_OK if ok else self.FG_ERR)
+        self._schedule_dismiss()  # restart the auto-dismiss timer
+        try:
+            self.lift()
+        except tk.TclError:
+            pass
+
+    def _schedule_dismiss(self):
+        if self._after_id is not None:
+            self.after_cancel(self._after_id)
+        self._after_id = self.after(self.DISMISS_MS, self.dismiss)
+
+    def dismiss(self):
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+
+
+class GameExeDialog(tk.Toplevel):
+    """Edit the manual game executable(s) of each watched folder.
+    Auto-detection (folder paths + Steam install dirs) works without this;
+    this dialog is the 'Add a program' fallback for games it misses."""
+
+    def __init__(self, master, cfg: dict, on_save):
+        super().__init__(master)
+        self.title("Game executables (detection)")
+        self.cfg = cfg
+        self.on_save = on_save
+        self.transient(master)
+        self.geometry("780x340")
+        ttk.Label(self, text="Watched folders — set the game's .exe to guarantee detection "
+                             "(leave empty for auto-detection only):").pack(
+            anchor="w", padx=8, pady=(8, 4))
+        cols = ("key", "path", "game_exe")
+        self.tree = ttk.Treeview(self, columns=cols, show="headings",
+                                 selectmode="browse", height=9)
+        for c, w in (("key", 170), ("path", 390), ("game_exe", 200)):
+            self.tree.heading(c, text=c)
+            self.tree.column(c, width=w)
+        self.tree.pack(fill="both", expand=True, padx=8)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        bottom = ttk.Frame(self)
+        bottom.pack(fill="x", padx=8, pady=8)
+        ttk.Label(bottom, text="Game exe(s), comma-separated:").pack(side="left")
+        self.exe_var = tk.StringVar()
+        ttk.Entry(bottom, textvariable=self.exe_var, width=38).pack(side="left", padx=6)
+        ttk.Button(bottom, text="Save", command=self._save).pack(side="left")
+        ttk.Button(bottom, text="Clear", command=self._clear).pack(side="left", padx=4)
+        ttk.Label(self, text="Examples: terraria.exe, stardew valley.exe — "
+                             "see also: CLI 'games' to inspect the detection map").pack(
+            anchor="w", padx=8, pady=(0, 8))
+        self.refresh()
+
+    def refresh(self):
+        self.cfg = core.load_config()
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        for f in self.cfg.get("folders", []):
+            if not f.get("path"):
+                continue
+            exes = f.get("game_exe") or []
+            if isinstance(exes, str):
+                exes = [exes]
+            self.tree.insert("", "end", iid=f["key"],
+                             values=(f["key"], f["path"], ", ".join(exes)))
+
+    def _selected_key(self):
+        sel = self.tree.selection()
+        return sel[0] if sel else None
+
+    def _on_select(self, _event=None):
+        key = self._selected_key()
+        if not key:
+            return
+        f = next((f for f in self.cfg.get("folders", []) if f.get("key") == key), None)
+        exes = (f or {}).get("game_exe") or []
+        if isinstance(exes, str):
+            exes = [exes]
+        self.exe_var.set(", ".join(exes))
+
+    def _apply(self, exes: list[str]):
+        key = self._selected_key()
+        if not key:
+            return
+        log = getattr(self.master, "log", None) or core.default_log
+        try:
+            core.set_game_exe(key, exes, log=log)
+        except KeyError as e:
+            messagebox.showerror("Nuage", str(e))
+            return
+        self.refresh()
+        self.on_save()
+
+    def _save(self):
+        self._apply([e.strip() for e in self.exe_var.get().split(",") if e.strip()])
+
+    def _clear(self):
+        self.exe_var.set("")
+        self._apply([])
 class AboutDialog(tk.Toplevel):
     """About box: full logo, version, license and project link."""
 
@@ -185,10 +336,14 @@ class App(tk.Tk):
         self.geometry("960x600")
         self.cfg = core.load_config()
         self.msgq: queue.Queue = queue.Queue()
+        self.uibq: queue.Queue = queue.Queue()  # UI actions from worker threads
         self.watcher: core.Watcher | None = None
         self.worker: threading.Thread | None = None
         self.tray = None
         self._icon_img = None
+        self.game_state = core.GameState()
+        self.game_watcher: core.GameWatcher | None = None
+        self.toast: Toast | None = None
 
         self._build_ui()
         self._set_window_icon()
@@ -205,6 +360,8 @@ class App(tk.Tk):
             self.after(600, self.do_sync)
         if self.cfg.get("auto_sync_on_start", True):
             self.after(1200, self.do_start_watch)
+        if self.cfg.get("game_watch", True):
+            self.after(1500, self._start_game_watch)
 
     def _set_window_icon(self):
         imgs = []
@@ -253,6 +410,7 @@ class App(tk.Tk):
             ("➕ Add…", self.do_add),
             ("➖ Remove", self.do_remove),
             ("✏ Rename", self.do_rename),
+            ("🎮 Game exe…", self.do_game_exe),
             ("🔄 Sync now", self.do_sync),
             ("👁 Status", self.do_status),
             ("🧹 Clean", self.do_clean),
@@ -318,6 +476,13 @@ class App(tk.Tk):
                 self.log_text.configure(state="disabled")
         except queue.Empty:
             pass
+        try:
+            while True:
+                action = self.uibq.get_nowait()
+                if action[0] == "toast":
+                    self._show_toast(*action[1:])
+        except queue.Empty:
+            pass
         self.after(200, self._drain_queue)
 
     def refresh_tree(self):
@@ -349,6 +514,61 @@ class App(tk.Tk):
             if done:
                 self.after(0, done)
 
+    # ---------------------------------------------------- game sessions ----
+    def _start_game_watch(self):
+        """Start NVIDIA-style game detection: when a watched game launches,
+        Nuage fetches the latest saves, freezes the folder while it runs,
+        syncs back on exit and shows a confirmation toast."""
+        if self.game_watcher and self.game_watcher.is_alive():
+            return
+        if not self.cfg.get("game_watch", True):
+            return
+        on_start, on_stop = core.game_session_hooks(
+            watcher_getter=lambda: self.watcher,
+            log=self.log,
+            toast=self._toast_enqueue,
+        )
+        self.game_watcher = core.GameWatcher(
+            state=self.game_state, on_start=on_start, on_stop=on_stop, log=self.log)
+        self.game_watcher.start()
+        self.log("Game detection active: Nuage will confirm + sync when a watched game launches.")
+
+    def _stop_game_watch(self):
+        if self.game_watcher:
+            self.game_watcher.stop()
+            self.game_watcher = None
+
+    def _toast_enqueue(self, stage: str, game: str, key: str):
+        """Called from GameWatcher/hook threads — marshal to the Tk thread."""
+        if not self.cfg.get("game_toast", True):
+            return
+        self.uibq.put(("toast", stage, game, key))
+
+    def _show_toast(self, stage: str, game: str, key: str):
+        texts = {
+            "launch_sync": ("🔄 Fetching the latest saves from the cloud…", True),
+            "launch_ok": ("✓ Saves up to date — Nuage is watching this game. Have fun!", True),
+            "launch_err": ("⚠ Launch sync failed (see log) — saves may conflict.", False),
+            "exit_sync": ("🔄 Sending your saves to the cloud…", True),
+            "exit_ok": ("✓ Saves backed up to the cloud.", True),
+            "exit_err": ("⚠ Exit sync failed (see log).", False),
+        }
+        text, ok = texts.get(stage, (stage, True))
+        title = f"☁ Nuage — {game}"
+        try:
+            if self.toast is not None and self.toast.winfo_exists():
+                self.toast.set_text(text, ok, title=title)
+                return
+        except tk.TclError:
+            self.toast = None
+        try:
+            self.toast = Toast(self, title, text, ok)
+        except tk.TclError:
+            self.toast = None
+
+    def do_game_exe(self):
+        GameExeDialog(self, self.cfg, on_save=self.refresh_tree)
+
     def open_settings(self):
         SettingsDialog(self, self.cfg, on_save=self._on_settings_saved)
 
@@ -369,6 +589,10 @@ class App(tk.Tk):
                 self.tray.remove()
                 self.tray = None
                 self.log("System tray icon removed (closing the window will quit).")
+        if self.cfg.get("game_watch", True):
+            self._start_game_watch()
+        else:
+            self._stop_game_watch()
         self._set_status()
         self.log("Settings saved.")
 
@@ -468,7 +692,7 @@ class App(tk.Tk):
         if self.watcher and self.watcher.is_alive():
             return
         self.log("Auto-sync started (watch + periodic sync).")
-        self.watcher = core.Watcher(log=self.log)
+        self.watcher = core.Watcher(log=self.log, game_state=self.game_state)
         self.watcher.start()
         self._set_status()
         self._update_tray_tooltip()
@@ -526,6 +750,13 @@ class App(tk.Tk):
     def _quit(self):
         if self.watcher:
             self.watcher.stop()
+        self._stop_game_watch()
+        if self.toast is not None:
+            try:
+                self.toast.dismiss()
+            except tk.TclError:
+                pass
+            self.toast = None
         if self.tray:
             self.tray.remove()
             self.tray = None

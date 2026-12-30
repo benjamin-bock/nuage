@@ -16,7 +16,9 @@ via `rclone bisync`. Python + Tkinter GUI + optional Windows system-tray icon.
   `%APPDATA%\savesync\config.json` (Windows). Tests must inject a `cfg` dict and
   monkeypatch `core.save_config` / `core.scan_roots` etc. (see `tests/`).
 - **Read-only by default.** Detection (`scan`) must never write, delete or move
-  anything. Only explicit user actions (`add`, `sync`, `remove`, `rename`) may change state.
+  anything. Only explicit user actions (`add`, `sync`, `remove`, `rename`) may change
+  state — plus the opt-out-able game-session syncs (`game_watch`, see *Game detection*
+  below), which reuse `sync_one` and its safety flags unchanged.
 - **No visible child processes.** On Windows, every `subprocess.run` must pass
   `creationflags=core._NO_WINDOW` (CREATE_NO_WINDOW) — the app runs windowed
   (pythonw / packaged exe), and without the flag each rclone/powershell call pops
@@ -37,7 +39,9 @@ via `rclone bisync`. Python + Tkinter GUI + optional Windows system-tray icon.
 savesync.py            entry point (GUI by default, --cli for the CLI)
 savesync/core.py       config (+ atomic writes, .bak backup), rclone wrapper (hidden
                        subprocesses), sync engine, DETECTION, key renaming
-                       (rename_folder moves the cloud folder), watcher, autostart, logging
+                       (rename_folder moves the cloud folder), watcher, GAME DETECTION
+                       (GameWatcher: exe map + process polling + session syncs),
+                       autostart, logging
 savesync/cli.py        argparse CLI (init, scan, add, remove, list, sync, watch...)
 savesync/gui.py        Tkinter GUI (settings, scan dialog, folder list, log pane)
 savesync/tray.py       Windows tray icon (ctypes + Shell_NotifyIconW); no-op stub elsewhere
@@ -84,6 +88,36 @@ If the save files have opaque names or sit too deep, add a small dedicated
 detector next to `_tequila_save_roots` (injectable paths for tests), wire it
 into `scan()`, and add unit tests in `tests/test_detection.py` with a fake
 directory tree.
+
+## Game detection (savesync/core.py)
+
+NVIDIA-style "is a watched game running?" detection, stdlib only (no DLL injection,
+no external API). Read this before changing it:
+
+- `build_game_map(cfg)` — {normalized exe name: folder key}. Candidates come from
+  `game_exe_candidates(path)` (meaningful path components; generic dirs, the user
+  name, digit/hex appids skipped), `_steam_install_exes(path)` (top-level exes of the
+  Steam install dir containing the folder; uninstallers/redists skipped) and the manual
+  `game_exe` folder field (wins over auto candidates). `_norm_exe` normalizes names
+  ("Stardew Valley.exe" -> "stardewvalley").
+- `running_processes()` — normalized exe names of running processes: `tasklist /FO CSV`
+  (hidden, `_NO_WINDOW`) on Windows, `ps -axo comm=` on macOS, `/proc/<pid>/exe` on
+  Linux. The parsers (`_parse_tasklist_csv`, `_parse_ps_comm`) are pure functions.
+- `GameState` — thread-safe {key: exe} of running games, shared with `Watcher`.
+- `GameWatcher(thread)` — polls every `game_poll_sec` (default 2 s) and fires
+  `on_start` / `on_stop` on transitions only. Detection only; all dependencies
+  injectable for tests (`cfg_loader`, `proc_lister`, `map_builder`).
+- `game_session_hooks(...)` — wires the callbacks to behavior: launch -> `sync_one`
+  (fetch the latest cloud saves) + toast stages; exit -> `sync_one` (push saves) +
+  toast + `Watcher.rebaseline(key)` so the session is not synced twice.
+- `Watcher(game_state=...)` — folders of running games are **frozen**: no
+  change-triggered sync and excluded from periodic `sync_all(skip=...)`, so no sync
+  catches a save mid-write.
+- Config: `game_watch` (default on), `game_toast` (default on), `game_poll_sec` (2),
+  per-folder `game_exe` (GUI 🎮 Game exe… / CLI `game-exe`; inspect with `games`).
+- GUI: `Toast` (always-on-top, top-right, auto-dismiss ~6 s) + `GameExeDialog`;
+  CLI: `games`, `game-exe`. Tests: `tests/test_gamewatch.py` (fake process lists,
+  injected cfg, tmp dirs — never the real config or real processes).
 
 ## Testing
 
