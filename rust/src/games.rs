@@ -4,6 +4,10 @@
 //! Stdlib only: no DLL injection, no external API. Detection only; the
 //! session-sync wiring (game_session_hooks) lands with the Watcher.
 //! All filesystem/process dependencies are injectable for tests.
+//!
+//! Some items (GameState, GameWatcher, parse_game_roots…) are consumed by
+//! upcoming Watcher/GUI/CLI phases only.
+#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
