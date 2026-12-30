@@ -73,7 +73,9 @@ Detection is heuristic and lives in one place — read it before changing it:
   suggested via `_suggest_save_dir` → child recursion. Plus dedicated detectors:
   `install_roots` (saves inside Steam install folders), `_emu_save_roots`
   (Steam-emulator saves under `%PUBLIC%\Documents\Steam`), `_tequila_save_roots`
-  (Tequila launcher: `%APPDATA%\app.tequila.launcher\data\<appid>\saves`).
+  (Tequila launcher: `%APPDATA%\app.tequila.launcher\data\<appid>\saves`),
+  `_switch_emu_save_roots` (Switch emulators, yuzu family — Fritchii/Eden/yuzu/
+  Citron…: `%APPDATA%\<emu>\nand\user\save\<container>\<user-id>\<title-id>`).
 - `_suggest_save_dir(d, exts)` — walks top-down (bounded depth/files) and returns
   the **most specific** folder holding the saves. Signals: save-file names
   (`_is_save_filename`: extension in `SAVE_EXTS`, or stem starting with `save`,
