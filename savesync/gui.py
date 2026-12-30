@@ -86,6 +86,8 @@ class SettingsDialog(tk.Toplevel):
              "Windows: Startup folder / Linux: autostart / macOS: Login Items"),
             ("Minimize to tray on close (Windows)", "minimize_to_tray",
              "taskbar ^ icon; Exit in its menu quits for real"),
+            ("Start minimized in the tray (Windows)", "start_minimized",
+             "no window on launch — just the tray icon (requires minimize to tray)"),
         ]
         self.bvars = {}
         for j, (label, key, hint) in enumerate(bools):
@@ -163,6 +165,9 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         if tray.available() and self.cfg.get("minimize_to_tray", True):
             self._init_tray()
+            if self.tray is not None and self.cfg.get("start_minimized", False):
+                # straight to the tray icon, no window (sync still runs below)
+                self.after(100, self.withdraw)
         if self.cfg.get("sync_on_start", True):
             self.after(600, self.do_sync)
         if self.cfg.get("auto_sync_on_start", True):
@@ -305,7 +310,12 @@ class App(tk.Tk):
 
     def do_scan(self):
         self.log("Scanning for save folders...")
-        found = core.scan()
+        def run():
+            found = core.scan()
+            self.after(0, lambda: self._show_scan_results(found))
+        self._run_bg(run)
+
+    def _show_scan_results(self, found):
         if not found:
             self.log("Nothing detected. Add a folder manually (➕).")
             return
@@ -387,6 +397,7 @@ class App(tk.Tk):
                 tooltip=self._tray_tooltip(),
                 on_show=self._restore_from_tray,
                 on_sync=self.do_sync,
+                on_scan=self.do_scan,
                 on_toggle_auto=self._toggle_auto_from_tray,
                 on_exit=self._quit,
                 is_auto_on=lambda: bool(self.watcher and self.watcher.is_alive()),

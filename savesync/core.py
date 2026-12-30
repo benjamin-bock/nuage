@@ -20,14 +20,43 @@ from pathlib import Path
 
 APP_NAME = "savesync"
 
-SAVE_EXTS = {".sav", ".save", ".savegame", ".sg", ".zsav", ".ess", ".dsv", ".sav2"}
+SAVE_EXTS = {".sav", ".save", ".savegame", ".sg", ".zsav", ".ess", ".dsv", ".sav2",
+             ".plr", ".wld"}  # .plr/.wld: Terraria players/worlds (Documents\My Games\Terraria)
 # LocalLow (Unity/Chromium games): saves are often .dat/.bin (e.g. Hollow Knight Silksong)
 LOCALLOW_EXTS = SAVE_EXTS | {".dat", ".bin"}
 # folders NEVER suggested (known false positives): dir name or path component
 BLOCK_PATTERNS = (
     "crashreport", "crashdumps", "launcher", "editor", "unsaved", "rclone",
-    "savesync", "telemetry", "cache", "logs", "temp",
+    "savesync", "telemetry", "cache", "logs", "temp", "dump", "sentry",
 )
+# paths containing one of these are NEVER treated as junk, even if they also
+# match a BLOCK_PATTERN (e.g. the Tequila launcher's data dir is named
+# "app.tequila.launcher", which contains the blocked word "launcher")
+ALLOW_PATTERNS = ("app.tequila.launcher",)
+
+# dir names that mark a "save slot container": the parent of such dirs is the
+# folder to watch (e.g. RGG/SEGA games: ...\Steam\<appid>\save001\data.sav)
+SAVE_SLOT_RE = re.compile(
+    r"^(save|savegame|savegames|savedata|save_data|savefiles|save_files|"
+    r"gamesave|gamesaves|user_saves)[\w-]*\d+$|"
+    r"^(save|savegame|savegames|savedata|save_data|savefiles|save_files|"
+    r"gamesave|gamesaves|user_saves)$",
+    re.IGNORECASE,
+)
+
+# file names that look like saves: stem starts with "save" (save.jkr, save001...)
+# or ends with "save"/"saves" right after a word char (cryptidsave.jkr,
+# profile_save...). Mid-name tokens do NOT count: "session_save_retry.py" or
+# "Tip.CompareBody.Save.package" are software files, not saves.
+_SAVE_STEM_RE = re.compile(r"^save|[a-z0-9_]saves?$", re.IGNORECASE)
+
+
+def _is_save_filename(fn: str, exts: set[str]) -> bool:
+    """True if the file name looks like a save file (extension or stem rule)."""
+    p = Path(fn)
+    if p.suffix.lower() in exts:
+        return True
+    return bool(_SAVE_STEM_RE.search(p.stem.lower()))
 
 # a dir with one of these names inside a game-install folder IS the save folder
 # (e.g. Steam install of Yakuza/RGG games: <Game>/data/save)
@@ -48,6 +77,7 @@ DEFAULTS = {
     "auto_sync_on_start": True,    # watch mode on as soon as the GUI launches
     "autostart": False,            # launch the app at login (see set_autostart)
     "minimize_to_tray": True,      # close button -> system tray (Windows) instead of quitting
+    "start_minimized": False,      # launch straight into the tray, no window (Windows)
     "folders": [],                 # [{key, path, resynced}]
 }
 
@@ -350,6 +380,8 @@ def is_folder_junk(f: dict) -> bool:
     if not p.is_dir():
         return True
     low = str(p).lower()
+    if _is_allowed(low):
+        return False  # known-good app data dir (e.g. Tequila) despite block words
     if any(b in low for b in BLOCK_PATTERNS):
         return True
     rp = p.resolve()
@@ -437,6 +469,37 @@ def _xdg(env: str, default: Path) -> Path:
     return Path(os.environ.get(env, str(default)))
 
 
+def _is_allowed(name_or_path: str) -> bool:
+    """True if the name/path matches an ALLOW_PATTERN (never treated as junk)."""
+    low = name_or_path.lower()
+    return any(a in low for a in ALLOW_PATTERNS)
+
+
+def _windows_known_folder(value_name: str) -> Path | None:
+    """Resolved Windows known folder from the registry (HKCU User Shell Folders).
+
+    Handles folder redirection: Documents is often moved to OneDrive, in which
+    case ~/Documents is NOT the real folder (e.g. Terraria saves then live in
+    OneDrive\\Documents\\My Games\\Terraria). Returns None when unavailable."""
+    if system() != "Windows":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as k:
+            raw = winreg.QueryValueEx(k, value_name)[0]
+        p = Path(os.path.expandvars(str(raw)))
+        return p if p.is_dir() else None
+    except OSError:
+        return None
+
+# known-folder registry value names
+_KF_DOCUMENTS = "Personal"
+_KF_SAVED_GAMES = "{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}"
+
+
 def scan_roots(cfg: dict | None = None) -> list[Path]:
     """Known game-save roots, per platform (+ extra_roots from the config)."""
     home = Path.home()
@@ -459,6 +522,16 @@ def scan_roots(cfg: dict | None = None) -> list[Path]:
         add(home / "Saved Games")
         add(home / "Documents" / "Saved Games")
         add(home / "Documents" / "My Games")
+        # Known folders from the registry: Documents is frequently redirected
+        # (OneDrive, custom drive...) — the resolved path is the real one.
+        docs = _windows_known_folder(_KF_DOCUMENTS)
+        if docs:
+            add(docs)                 # games that save directly in Documents
+            add(docs / "My Games")     # e.g. OneDrive\Documents\My Games\Terraria
+            add(docs / "Saved Games")
+        saved_games = _windows_known_folder(_KF_SAVED_GAMES)
+        if saved_games:
+            add(saved_games)
         # PUBLIC Documents: games & Steam emulators (CODEX...) keep saves there
         if os.environ.get("PUBLIC"):
             add(Path(os.environ["PUBLIC"]) / "Documents")
@@ -538,12 +611,18 @@ def steam_libraries() -> list[Path]:
 
 def install_roots(cfg: dict | None = None) -> list[Path]:
     """Game-install folders to scan (Steam libraries): some games keep their
-    saves inside the install folder itself (e.g. <Game>/data/save)."""
+    saves inside the install folder itself (e.g. <Game>/data/save).
+    Extra non-Steam install folders can be listed in "extra_install_roots"."""
     roots = []
     for lib in steam_libraries():
         common = lib / "steamapps" / "common"
         if common.is_dir() and not any(str(common).lower() == str(r).lower() for r in roots):
             roots.append(common)
+    if cfg:
+        for p in cfg.get("extra_install_roots", []) or []:
+            p = Path(p).expanduser()
+            if p.is_dir() and not any(str(p).lower() == str(r).lower() for r in roots):
+                roots.append(p)
     return roots
 
 
@@ -575,6 +654,34 @@ def _emu_save_roots() -> list[tuple[Path, Path]]:
                         break
                 except OSError:
                     pass
+    return found
+
+
+def _tequila_save_roots(appdata: Path | None = None) -> list[tuple[Path, Path]]:
+    """Tequila launcher (open source) save folders:
+    %APPDATA%\\app.tequila.launcher\\data\\<appid>\\saves\\...
+    Save files there have opaque names (0, 1, blobs, manifest...) and sit very
+    deep, so generic heuristics can never find them — dedicated detector.
+    `appdata` is injectable for tests."""
+    if appdata is None:
+        if system() != "Windows":
+            return []
+        appdata = Path(os.environ.get("APPDATA", ""))
+    data = Path(appdata) / "app.tequila.launcher" / "data"
+    if not data.is_dir():
+        return []
+    found = []
+    try:
+        appids = [a for a in data.iterdir() if a.is_dir()]
+    except OSError:
+        return []
+    for appid in appids:
+        saves = appid / "saves"
+        try:
+            if saves.is_dir() and any(p.is_file() for p in saves.rglob("*")):
+                found.append((data, saves))
+        except OSError:
+            pass
     return found
 
 
@@ -616,17 +723,67 @@ def looks_like_save_dir(d: Path, exts: set[str] = SAVE_EXTS,
             # prune: max depth + blocked dirs
             dirs[:] = [] if depth >= max_depth else [
                 dn for dn in dirs
-                if not any(b in dn.lower() for b in BLOCK_PATTERNS)
+                if not any(b in dn.lower() for b in BLOCK_PATTERNS) or _is_allowed(dn)
             ]
             for fn in files:
                 seen += 1
-                if Path(fn).suffix.lower() in exts or "save" in fn.lower():
+                if _is_save_filename(fn, exts):
                     return True
                 if seen >= max_files:
                     return False
     except OSError:
         return False
     return False
+
+
+def _suggest_save_dir(d: Path, exts: set[str] = SAVE_EXTS,
+                      max_depth: int = 3, max_files: int = 150) -> Path | None:
+    """Walk `d` top-down (bounded) and return the most specific folder that
+    actually holds the saves, or None. Shallowest signal wins; at each directory:
+
+    1. a subdir named like a save slot (save001, save-02...) that contains files
+       -> `d`'s child is a slot container: return the current dir (e.g. RGG/SEGA
+       games: ...\\Steam\\<appid>\\save001\\data.sav -> watch ...\\Steam\\<appid>).
+    2. a direct file with a save extension / "save" in its name -> return the
+       current dir; if that dir is itself a slot dir, return its parent instead
+       (all slots + system data belong together).
+
+    Blocked subdirs (cache, logs, dump...) are never descended into."""
+    try:
+        if "save" in d.name.lower():
+            return d
+        base = str(d)
+        seen = 0
+        for cur, dirs, files in os.walk(d):
+            depth = cur[len(base):].count(os.sep)
+            if depth > max_depth:
+                dirs[:] = []
+                continue
+            curp = Path(cur)
+            kept = []
+            for dn in dirs:
+                low = dn.lower()
+                blocked = any(b in low for b in BLOCK_PATTERNS) and not _is_allowed(dn)
+                if not blocked:
+                    kept.append(dn)
+                if not blocked and depth <= max_depth and SAVE_SLOT_RE.match(dn):
+                    try:
+                        if any(p.is_file() for p in (curp / dn).iterdir()):
+                            return curp
+                    except OSError:
+                        pass
+            dirs[:] = kept if depth < max_depth else []
+            for fn in files:
+                seen += 1
+                if _is_save_filename(fn, exts):
+                    if SAVE_SLOT_RE.match(curp.name):
+                        return curp.parent
+                    return curp
+                if seen >= max_files:
+                    return None
+    except OSError:
+        return None
+    return None
 
 
 def _is_blocked(root: Path, p: Path) -> bool:
@@ -656,20 +813,26 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
             if looks_like_save_dir(c, exts, max_depth=0):
                 found.append((root, c))
                 continue
-            # 2) else grandchildren (per-game granularity: Studio\Game),
-            #    looking for saves up to 2 levels inside them
+            # 2) else grandchildren (per-game granularity: Studio\Game), each
+            #    suggested at the most specific folder that holds its saves
             matched_gc = []
             try:
-                for g in c.iterdir():
-                    if g.is_dir() and not _is_blocked(root, g) and looks_like_save_dir(g, exts, max_depth=2):
-                        matched_gc.append(g)
+                grandchildren = [g for g in c.iterdir() if g.is_dir()]
             except OSError:
-                pass
+                grandchildren = []
+            for g in grandchildren:
+                if _is_blocked(root, g):
+                    continue
+                sug = _suggest_save_dir(g, exts)
+                if sug is not None:
+                    matched_gc.append(sug)
             if matched_gc:
                 found.extend((root, g) for g in matched_gc)
+                continue
             # 3) else the child recursively (saves nested directly under the child)
-            elif looks_like_save_dir(c, exts, max_depth=2):
-                found.append((root, c))
+            sug = _suggest_save_dir(c, exts)
+            if sug is not None:
+                found.append((root, sug))
     # game-install folders (Steam libraries): saves live inside the game dir
     # (e.g. Yakuza/RGG: <Game>/data/save) -> suggest the save folder itself
     for root in install_roots(cfg):
@@ -698,6 +861,8 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
                 level = nxt
     # Steam-emulator saves (CODEX/SmartSteamEmu-style installs)
     found.extend(_emu_save_roots())
+    # Tequila launcher saves (%APPDATA%\app.tequila.launcher\data\<appid>\saves)
+    found.extend(_tequila_save_roots())
     # dedupe + exclude our own config dir (its name contains "save")
     conf = config_dir().resolve()
     seen = set()
@@ -708,8 +873,16 @@ def scan(cfg: dict | None = None) -> list[tuple[Path, Path]]:
             continue
         if str(rp) not in seen:
             seen.add(str(rp))
-            out.append((root, p))
-    return out
+            out.append((root, p, rp))
+    # drop folders nested inside another detected folder (avoid double-sync):
+    # keep the superset (e.g. the whole emulator <appid> folder rather than
+    # only its \remote subfolder)
+    final = []
+    for root, p, rp in out:
+        if any(rp != other and other in rp.parents for _, _, other in out):
+            continue
+        final.append((root, p))
+    return final
 
 
 def key_for(path: str | Path, root: str | Path | None = None) -> str:
@@ -729,9 +902,25 @@ def add_folder(path: str, cfg: dict | None = None, log=print) -> dict:
     full = str(Path(path).expanduser().resolve())
     if not Path(full).is_dir():
         raise FileNotFoundError(f"Path does not exist: {full}")
-    if any(f.get("path") == full for f in cfg.get("folders", [])):
-        log(f"Already watched: {full}")
-        return cfg
+    newp = Path(full)
+    for f in cfg.get("folders", []):
+        wp = f.get("path")
+        if not wp:
+            continue
+        if wp == full:
+            log(f"Already watched: {full}")
+            return cfg
+        # never watch nested folders: they would sync the same files twice
+        try:
+            w = Path(wp).resolve()
+            if w in newp.parents:
+                log(f"Skipped: inside already-watched [{f.get('key')}] {wp}")
+                return cfg
+            if newp in w.parents:
+                log(f"Skipped: already covers watched [{f.get('key')}] {wp}")
+                return cfg
+        except OSError:
+            pass
     key = key_for(full)
     cfg.setdefault("folders", []).append({"key": key, "path": full, "resynced": False})
     save_config(cfg)
@@ -770,8 +959,14 @@ class Watcher(threading.Thread):
         base = Path(folder)
         if not base.is_dir():
             return snap
-        for p in base.rglob("*"):
-            if p.is_file():
+        for cur, dirs, files in os.walk(base):
+            # junk subdirs (cache, logs, dump...) neither watched nor synced
+            dirs[:] = [
+                dn for dn in dirs
+                if not any(b in dn.lower() for b in BLOCK_PATTERNS) or _is_allowed(dn)
+            ]
+            for fn in files:
+                p = Path(cur) / fn
                 try:
                     snap[str(p.relative_to(base))] = p.stat().st_mtime
                 except OSError:

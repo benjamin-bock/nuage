@@ -139,16 +139,17 @@ if IS_WIN:
     class TrayIcon:
         """System-tray icon with a right-click menu.
 
-        Callbacks (on_show/on_sync/on_toggle_auto/on_exit) run on the Tk main thread.
+        Callbacks (on_show/on_sync/on_scan/on_toggle_auto/on_exit) run on the Tk main thread.
         """
-        MENU_SHOW, MENU_SYNC, MENU_AUTO, MENU_EXIT = 1, 2, 3, 4
+        MENU_SHOW, MENU_SYNC, MENU_SCAN, MENU_AUTO, MENU_EXIT = 1, 2, 3, 4, 5
         _CLASS = "NuageTrayWnd"
 
         def __init__(self, tooltip: str, on_show, on_sync, on_toggle_auto, on_exit,
-                     is_auto_on, icon_path: str | None = None):
+                     is_auto_on, icon_path: str | None = None, on_scan=None):
             self.tooltip = tooltip
             self.on_show = on_show
             self.on_sync = on_sync
+            self.on_scan = on_scan or on_show
             self.on_toggle_auto = on_toggle_auto
             self.on_exit = on_exit
             self.is_auto_on = is_auto_on
@@ -263,6 +264,8 @@ if IS_WIN:
                     self.on_show()
                 elif cmd == self.MENU_SYNC:
                     self.on_sync()
+                elif cmd == self.MENU_SCAN:
+                    self.on_scan()
                 elif cmd == self.MENU_AUTO:
                     self.on_toggle_auto()
                 elif cmd == self.MENU_EXIT:
@@ -274,6 +277,7 @@ if IS_WIN:
             menu = user32.CreatePopupMenu()
             user32.AppendMenuW(menu, MF_STRING, self.MENU_SHOW, "Show Nuage")
             user32.AppendMenuW(menu, MF_STRING, self.MENU_SYNC, "Sync now")
+            user32.AppendMenuW(menu, MF_STRING, self.MENU_SCAN, "Scan for saves...")
             flags = MF_STRING | (MF_CHECKED if self.is_auto_on() else 0)
             user32.AppendMenuW(menu, flags, self.MENU_AUTO, "Auto-sync")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
