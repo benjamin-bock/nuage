@@ -1,13 +1,14 @@
 //! Nuage — Rust rewrite. Entry point and CLI dispatch.
 //!
 //! Implemented so far: `version`, `list`, `scan`, `games`, `sync`, `watch`,
-//! `add`, `remove`, `rename`, `clean`, `game-exe`, `game-root`,
-//! `rclone` (debug passthrough).
+//! `add`, `remove`, `rename`, `clean`, `game-exe`, `game-root`, `status`,
+//! `conflicts`, `resolve`, `resync`, `quota`, `rclone` (debug passthrough).
 //! Everything else lands phase by phase; the Python app remains the
 //! reference and stays fully usable until parity is reached.
 
 mod config;
 mod detect;
+mod divergence;
 mod folders;
 mod games;
 mod log;
@@ -37,6 +38,11 @@ fn main() -> ExitCode {
         Some("clean") => cmd_clean(),
         Some("game-exe") => cmd_game_exe(&args[1..]),
         Some("game-root") => cmd_game_root(&args[1..]),
+        Some("status") => cmd_status(),
+        Some("conflicts") => cmd_conflicts(),
+        Some("resolve") => cmd_resolve(&args[1..]),
+        Some("resync") => cmd_resync(&args[1..]),
+        Some("quota") => cmd_quota(),
         Some("rclone") => cmd_rclone(&args[1..]),
         _ => {
             print_usage();
@@ -334,6 +340,159 @@ fn cmd_game_root(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Dry-run status per folder (like the Python CLI `status`): runs
+/// sync_one with dry_run=true and prints what would change.
+/// NOT executed against the real config during development.
+fn cmd_status() -> ExitCode {
+    let mut cfg = config::load_config();
+    let env = sync::real_sync_env(&log::default_log);
+    let keys: Vec<String> = cfg
+        .folders
+        .iter()
+        .filter(|f| !f.path.is_empty())
+        .map(|f| f.key.clone())
+        .collect();
+    for key in keys {
+        let r = sync::sync_one(&mut cfg, &key, true, &env);
+        let out = r
+            .output
+            .lines()
+            .filter(|ln| !ln.contains("NOTICE") && !ln.contains("Bisync"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let out = out.trim();
+        if out.is_empty() {
+            println!("[{key}] up to date");
+        } else {
+            println!("[{key}] ");
+            println!("{out}");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn format_local_time(epoch: f64) -> String {
+    chrono::DateTime::from_timestamp(epoch as i64, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// Show both *.conflictN files (rclone) and divergent saves
+/// (Steam Cloud-style), like the Python CLI `conflicts`.
+fn cmd_conflicts() -> ExitCode {
+    let cfg = config::load_config();
+    let env = sync::real_sync_env(&log::default_log);
+    // list_conflicts prints through the log sink itself (same as Python).
+    divergence::list_conflicts(&cfg, env.runner, &log::default_log);
+    println!();
+    println!();
+    let divs = divergence::scan_divergences(&cfg, env.runner, &log::default_log);
+    if !divs.is_empty() {
+        println!("Divergent saves (both sides changed):");
+        for f in cfg.folders.iter().filter(|f| !f.path.is_empty()) {
+            let Some(d) = divs.get(&f.key) else {
+                continue;
+            };
+            let lm = format_local_time(d.local.latest_mtime);
+            let rm = format_local_time(d.remote.latest_mtime);
+            println!("  [{}]", f.key);
+            println!("    local:  {} files, last modified {lm}", d.local.file_count);
+            println!("    cloud:  {} files, last modified {rm}", d.remote.file_count);
+            if !d.conflicting_files.is_empty() {
+                println!(
+                    "    conflicting: {}",
+                    d.conflicting_files
+                        .iter()
+                        .take(5)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+        println!();
+        println!("Resolve with: resolve <key> <local|cloud>");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Resolve a divergence: keep one side, back up the other
+/// (like the Python CLI `resolve`). Mutates local files (with backup) —
+/// NOT executed against the real config during development.
+fn cmd_resolve(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        eprintln!("ERROR: usage: resolve <key> <local|cloud>");
+        return ExitCode::from(2);
+    }
+    let mut cfg = config::load_config();
+    if !cfg.folders.iter().any(|f| f.key == args[0]) {
+        println!("ERROR: unknown key: {}", args[0]);
+        return ExitCode::FAILURE;
+    }
+    let keep = if args[1] == "cloud" {
+        "remote"
+    } else {
+        args[1].as_str()
+    };
+    let env = sync::real_sync_env(&log::default_log);
+    match divergence::resolve_divergence(&mut cfg, &args[0], keep, &env) {
+        Ok(r) => {
+            if r.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            println!("ERROR: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Force an initial resync for one key (or all), like the Python CLI
+/// `resync`. NOT executed against the real config during development.
+fn cmd_resync(args: &[String]) -> ExitCode {
+    let mut cfg = config::load_config();
+    let env = sync::real_sync_env(&log::default_log);
+    let key = args.first().map(|s| s.as_str());
+    divergence::force_resync(&mut cfg, key, &env);
+    ExitCode::SUCCESS
+}
+
+/// Show cloud/disk storage usage (like the Python CLI `quota`).
+fn cmd_quota() -> ExitCode {
+    let cfg = config::load_config();
+    let env = sync::real_sync_env(&log::default_log);
+    let q = sync::check_quota(&cfg, &env, 0); // force refresh
+    let Some(q) = q else {
+        println!("Quota information unavailable for this backend.");
+        return ExitCode::FAILURE;
+    };
+    let where_ = if q.source == "cloud" {
+        "Cloud quota"
+    } else {
+        "Disk holding the sync folder"
+    };
+    let mut line = format!("{where_}: {} used", sync::fmt_bytes(Some(q.used as f64)));
+    if let Some(t) = q.total {
+        line.push_str(&format!(" / {} total", sync::fmt_bytes(Some(t as f64))));
+    }
+    if let Some(pct) = q.pct {
+        line.push_str(&format!(" ({pct:.0}%)"));
+    }
+    println!("{line}");
+    if let Some(free) = q.free {
+        println!("Free: {}", sync::fmt_bytes(Some(free as f64)));
+    }
+    sync::log_quota_warning(Some(&q), &|m: &str| println!("{m}"));
+    ExitCode::SUCCESS
+}
+
 /// Debug passthrough: run the bundled rclone with the given arguments
 /// (e.g. `nuage rclone version`). Verifies the embed/extract/run chain.
 fn cmd_rclone(args: &[String]) -> ExitCode {
@@ -375,10 +534,14 @@ fn print_usage() {
          \x20 clean            drop folders that became false positives\n\
          \x20 game-exe <key> [exe...]\n\
          \x20 game-root [--add|--remove <path>]\n\
+         \x20 status           dry-run: what would change\n\
+         \x20 conflicts        list *.conflictN files + divergent saves\n\
+         \x20 resolve <key> <local|cloud>\n\
+         \x20 resync [key]     force an initial resync\n\
+         \x20 quota            show cloud/disk storage usage\n\
          \x20 rclone <args...> debug: run the bundled rclone\n\
          \n\
-         Planned: status, conflicts, resolve, resync, quota, check-update,\n\
-         \x20 init (first-run setup), GUI + tray...\n\
+         Planned: check-update, init (first-run setup), GUI + tray...\n\
          The Python app (savesync.py) remains fully usable meanwhile."
     );
 }

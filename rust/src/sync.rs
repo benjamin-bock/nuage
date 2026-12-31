@@ -269,6 +269,12 @@ pub struct SyncResult {
 /// bisync runs on the same pair would contend on rclone's bisync lock.
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
 
+/// Acquire the global sync lock. Callers already holding it must use the
+/// *_inner functions instead of the locking public ones.
+pub(crate) fn sync_lock() -> std::sync::MutexGuard<'static, ()> {
+    SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn sync_one(cfg: &mut Config, key: &str, dry_run: bool, env: &SyncEnv) -> SyncResult {
     let _guard = SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     sync_one_inner(cfg, key, dry_run, env)
