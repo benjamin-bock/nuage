@@ -28,9 +28,20 @@ fn epoch_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// {relpath: mtime} snapshot of a folder; junk subdirs (cache, logs…)
+/// One file's identity in a snapshot: mtime **and** size. Size matters:
+/// on filesystems with coarse mtime granularity (FAT: 2 s) or when two
+/// writes land inside the same Windows clock tick (~15.6 ms), an
+/// mtime-only snapshot misses real content changes — that flaked
+/// `poll_baselines_then_syncs_after_debounce` on CI Windows runners.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FileStamp {
+    pub mtime: f64,
+    pub len: u64,
+}
+
+/// {relpath: FileStamp} snapshot of a folder; junk subdirs (cache, logs…)
 /// are neither watched nor synced (port of Watcher._snapshot).
-pub fn snapshot(folder: &Path) -> HashMap<String, f64> {
+pub fn snapshot(folder: &Path) -> HashMap<String, FileStamp> {
     let mut snap = HashMap::new();
     if !folder.is_dir() {
         return snap;
@@ -39,7 +50,7 @@ pub fn snapshot(folder: &Path) -> HashMap<String, f64> {
     snap
 }
 
-fn snapshot_walk(base: &Path, cur: &Path, snap: &mut HashMap<String, f64>) {
+fn snapshot_walk(base: &Path, cur: &Path, snap: &mut HashMap<String, FileStamp>) {
     let Ok((dirs, files)) = crate::detect::list_dir(cur) else {
         return;
     };
@@ -51,7 +62,13 @@ fn snapshot_walk(base: &Path, cur: &Path, snap: &mut HashMap<String, f64>) {
                         .strip_prefix(base)
                         .map(|p| p.to_string_lossy().to_string())
                         .unwrap_or_default();
-                    snap.insert(rel, dur.as_secs_f64());
+                    snap.insert(
+                        rel,
+                        FileStamp {
+                            mtime: dur.as_secs_f64(),
+                            len: meta.len(),
+                        },
+                    );
                 }
             }
         }
@@ -76,7 +93,7 @@ fn snapshot_walk(base: &Path, cur: &Path, snap: &mut HashMap<String, f64>) {
 /// Mutable watch state (snapshots, debounce pending, last full sync).
 #[derive(Default)]
 pub struct WatcherCore {
-    snaps: HashMap<String, HashMap<String, f64>>,
+    snaps: HashMap<String, HashMap<String, FileStamp>>,
     pending: HashMap<String, f64>,
     last_full: f64,
 }
@@ -419,6 +436,13 @@ mod tests {
         assert_eq!(snap.len(), 2); // top.sav + saves/a.sav; cache/ excluded
         assert!(snap.keys().any(|k| k.contains("a.sav")));
         assert!(snap.keys().any(|k| k.contains("top.sav")));
+        // size is part of the stamp: same-mtime content changes stay detectable
+        let top = snap
+            .iter()
+            .find(|(k, _)| k.contains("top.sav"))
+            .map(|(_, v)| *v)
+            .unwrap();
+        assert_eq!(top.len, 1); // b"x"
         let _ = fs::remove_dir_all(&dir);
     }
 
