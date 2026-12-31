@@ -42,8 +42,7 @@ impl std::fmt::Display for RcloneError {
         match self {
             RcloneError::NotFound => write!(
                 f,
-                "rclone not found (build with --features embed-rclone, run \
-                 scripts/fetch_rclone.py + scripts/pack_rclone.py, or put rclone on PATH)"
+                "rclone not found (build with --features embed-rclone, or put rclone on PATH)"
             ),
             RcloneError::Io(e) => write!(f, "rclone I/O error: {e}"),
             RcloneError::Timeout => write!(f, "rclone timed out"),
@@ -327,7 +326,7 @@ mod tests {
 
     #[test]
     fn deflate_roundtrip() {
-        // scripts/pack_rclone.py produces raw DEFLATE (wbits=-15); the
+        // build.rs produces raw DEFLATE (wbits=-15); the
         // runtime decodes with DeflateDecoder. Verify the pair roundtrips.
         let data = b"fake rclone binary content";
         let mut encoder =
@@ -355,7 +354,7 @@ mod tests {
     }
 
     /// Smoke test against the real vendored rclone — ignored by default
-    /// (needs vendor/ populated via scripts/fetch_rclone.py). Run with:
+    /// (needs vendor/ populated, e.g. by an embed-rclone build). Run with:
     /// cargo test -- --ignored
     #[test]
     #[ignore]

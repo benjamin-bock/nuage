@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Nuage — Rust rewrite. Entry point and CLI dispatch.
+//! Nuage — entry point and CLI dispatch.
 //!
 //! Entry point parity with savesync.py: no args (or `gui`) launches the
 //! egui GUI; `--cli ...` runs the CLI; any other args are passed to the
@@ -130,7 +130,7 @@ fn run_gui() -> ExitCode {
 fn cli_dispatch(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("version") | Some("--version") | Some("-V") => {
-            println!("nuage {} (Rust rewrite)", env!("CARGO_PKG_VERSION"));
+            println!("nuage {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Some("list") => cmd_list(),
@@ -310,7 +310,7 @@ fn cmd_init() -> ExitCode {
     }
     println!("Config saved to {}", config::config_path().display());
     if !sync::is_local_backend(&cfg) && rclone::find_rclone().is_none() {
-        println!("WARNING: rclone not found -> scripts/fetch_rclone.py or PATH");
+        println!("WARNING: rclone not found -> build with --features embed-rclone or put rclone on PATH");
     } else if !sync::is_local_backend(&cfg) {
         println!("If not done yet: rclone config  (connect your cloud)");
     }
@@ -817,11 +817,11 @@ fn cmd_rclone(args: &[String]) -> ExitCode {
 
 fn print_usage() {
     println!(
-        "Nuage (Rust rewrite) — work in progress.\n\
+        "Nuage — bidirectional game-save sync to your own cloud.\n\
          \n\
-         Usage: nuage <command>\n\
+         Usage: nuage <command>   (or: nuage --cli <command>)\n\
          \n\
-         Commands implemented so far:\n\
+         Commands:\n\
          \x20 version          print the version\n\
          \x20 list             list watched folders (read-only)\n\
          \x20 open <key>       open the watched folder in the file manager\n\
@@ -845,7 +845,6 @@ fn print_usage() {
          \x20 autostart <on|off|status>\n\
          \x20 rclone <args...> debug: run the bundled rclone\n\
          \n\
-         Planned: none — the CLI is feature-complete; the GUI is the default\n\
-         entry point (no args)."
+         The GUI is the default entry point (no args); the CLI is feature-complete."
     );
 }
