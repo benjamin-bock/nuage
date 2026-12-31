@@ -220,6 +220,17 @@ pub fn parse_game_roots(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Example game install folder for user-facing tips and help texts,
+/// adapted to the platform (a Windows path example is useless on Linux).
+/// Mirrors the Python core.game_root_hint().
+pub fn game_root_hint() -> &'static str {
+    if cfg!(windows) {
+        "\"C:\\Games\""
+    } else {
+        "\"~/Games\""
+    }
+}
+
 /// Existing directories from the user-configured "game_roots" list
 /// (folders where games are installed, e.g. C:\Games). Deduplicated,
 /// case-insensitive; missing folders are skipped.
