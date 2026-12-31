@@ -43,10 +43,77 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         None => return run_gui(),
         Some("gui") => return run_gui(),
-        Some("--cli") => return cli_dispatch(&args[1..]),
+        Some("--cli") => {
+            #[cfg(windows)]
+            attach_parent_console();
+            return cli_dispatch(&args[1..]);
+        }
         _ => {}
     }
+    #[cfg(windows)]
+    attach_parent_console();
     cli_dispatch(&args)
+}
+
+/// Release builds use the Windows subsystem (no console), like the
+/// PyInstaller `--windowed` Python exe. When the exe is invoked with CLI
+/// arguments and stdout has no valid handle (no inherited console, no
+/// redirection), attach to the parent console and reopen stdout/stderr
+/// on CONOUT$ so the CLI output is visible. When stdout is already valid
+/// (console inherited from cmd, pipe or file redirection) this does
+/// nothing — Rust's println! works through the inherited handle. Never
+/// called on the GUI path; no-op on debug builds (console subsystem).
+#[cfg(windows)]
+fn attach_parent_console() {
+    type BOOL = i32;
+    type DWORD = u32;
+    type HANDLE = *mut core::ffi::c_void;
+    const ATTACH_PARENT_PROCESS: DWORD = 0xFFFF_FFFF;
+    const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
+    const STD_ERROR_HANDLE: DWORD = -12i32 as DWORD;
+    const GENERIC_WRITE: DWORD = 0x4000_0000;
+    const FILE_SHARE_READ: DWORD = 0x1;
+    const FILE_SHARE_WRITE: DWORD = 0x2;
+    const OPEN_EXISTING: DWORD = 3;
+    const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
+    extern "system" {
+        fn AttachConsole(dwProcessId: DWORD) -> BOOL;
+        fn GetStdHandle(nStdHandle: DWORD) -> HANDLE;
+        fn SetStdHandle(nStdHandle: DWORD, hHandle: HANDLE) -> BOOL;
+        fn CreateFileW(
+            name: *const u16,
+            access: DWORD,
+            share: DWORD,
+            sec: *mut core::ffi::c_void,
+            disposition: DWORD,
+            flags: DWORD,
+            template: HANDLE,
+        ) -> HANDLE;
+    }
+    unsafe {
+        let existing = GetStdHandle(STD_OUTPUT_HANDLE);
+        if !existing.is_null() && existing != INVALID_HANDLE_VALUE {
+            return; // stdout already usable (inherited console or redirect)
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return; // no parent console (double-click): stay silent
+        }
+        let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        let h = CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return;
+        }
+        SetStdHandle(STD_OUTPUT_HANDLE, h);
+        SetStdHandle(STD_ERROR_HANDLE, h);
+    }
 }
 
 fn run_gui() -> ExitCode {
@@ -561,7 +628,6 @@ fn cmd_conflicts() -> ExitCode {
     let env = sync::real_sync_env(&log::default_log);
     // list_conflicts prints through the log sink itself (same as Python).
     divergence::list_conflicts(&cfg, env.runner, &log::default_log);
-    println!();
     println!();
     let divs = divergence::scan_divergences(&cfg, env.runner, &log::default_log);
     if !divs.is_empty() {

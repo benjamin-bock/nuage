@@ -351,6 +351,37 @@ and `packaging/icons/logo-complete.png`, re-run `python scripts/make_icons.py`, 
 regenerated `packaging/icons/` files. GitHub Actions builds all three automatically on every
 push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
 
+## Rust rewrite (feature-complete)
+
+`rust/` contains a full Rust port of the app: same config file, same log format, same CLI
+commands, same detection / sync / game-detection behavior, plus an egui GUI with the Windows
+tray icon and game-session toasts. The Python app remains the reference and stays fully usable;
+both versions read and write the same `%APPDATA%\savesync\config.json` and `nuage.log`.
+
+```bash
+cd rust
+cargo build --release --features embed-rclone   # single exe, rclone embedded (deflated)
+./target/release/nuage.exe                      # GUI (no args), or:
+./target/release/nuage.exe --cli scan           # CLI — same commands as the Python app
+cargo test                                      # 113 unit tests (never touch the real config)
+```
+
+- **Single portable exe, ~34 MB** (measured on Windows) vs ~50 MB for the PyInstaller build —
+  and ~29 MB of that is the embedded rclone itself, so the app + GUI + HTTPS stack is only
+  ~5 MB. Release profile is size-optimized (`opt-level="z"`, LTO, `strip`, `panic="abort"`).
+- No Python, no runtime dependencies: rclone is embedded (deflated) and extracted to `%TEMP%`
+  at first run; delete the exe = uninstall.
+- Entry point parity with `savesync.py`: no args (or `gui`) → GUI, `--cli ...` → CLI.
+  Release builds are windowed (no console flash); CLI output works when run from a terminal.
+- Debug builds cannot self-update (the "running from source" equivalent); release builds can,
+  like the packaged Python app.
+
+Known differences: the GUI toolkit is egui instead of Tkinter (same features, slightly
+different native look); the CLI adds an `autostart on|off|status` command used by setup
+scripts. `setup.bat` / `setup.sh` remain the Python app's first-run scripts; for the Rust exe
+the equivalent first run is `nuage.exe --cli init` then `nuage.exe` (or just the GUI's
+Settings dialog — rclone is already embedded, nothing to download).
+
 ## FAQ
 
 - **Does it work with Steam / Epic / GOG / Microsoft Store games?** Yes — Steam incl. Proton
@@ -407,7 +438,10 @@ nuage/
 ├── packaging/               # Install-Task.ps1, systemd unit, .desktop
 ├── .github/workflows/       # CI build
 ├── setup.bat / setup.sh     # one-click first-time setup
-└── run.ps1 / run.bat        # launchers from source
+├── run.ps1 / run.bat        # launchers from source
+└── rust/                    # Rust rewrite (feature-complete): Cargo project,
+                             # egui GUI + tray, rclone embedded via
+                             # `cargo build --release --features embed-rclone`
 ```
 
 ## Contributing

@@ -61,10 +61,18 @@ packaging/             icons (app icon set app-*.png/app.ico + logo masters logo
                        logo-complete.png — replace the masters and re-run make_icons.py to
                        rebrand), diagrams, autostart/task/service definitions
 tests/                 stdlib unittest tests (python -m unittest discover -s tests)
-rust/                  Rust rewrite (WIP): Cargo project, size-optimized release profile;
-                       rclone embedded deflated via `cargo build --release --features
-                       embed-rclone` (rust/build.rs + scripts/pack_rclone.py); config and
-                       log formats compatible with the Python app
+rust/                  Rust rewrite (feature-complete port): Cargo project,
+                       size-optimized release profile; rclone embedded deflated
+                       via `cargo build --release --features embed-rclone`
+                       (rust/build.rs + scripts/pack_rclone.py); config and log
+                       formats compatible with the Python app. Modules mirror
+                       the Python ones: config.rs, log.rs, detect.rs, sync.rs,
+                       games.rs, watcher.rs, folders.rs, divergence.rs,
+                       manifest.rs, updater.rs, autostart.rs, http.rs,
+                       gui.rs + gui_dialogs.rs (egui GUI + Windows tray).
+                       Entry point parity: no args (or `gui`) -> GUI,
+                       `--cli ...` -> CLI. Tests: `cargo test` (never touches
+                       the real config — injectable cfg/runners, temp dirs).
 setup.bat / setup.sh   first-run setup (cloud provider, scan, autostart)
 ```
 
@@ -175,12 +183,17 @@ no external API). Read this before changing it:
 python -m py_compile savesync.py savesync/*.py     # syntax check
 python -m unittest discover -s tests -v            # unit tests (stdlib only)
 python savesync.py --cli scan                      # read-only smoke test on this PC
+
+cd rust
+cargo test                                          # Rust unit tests (113)
+cargo build --release --features embed-rclone       # release exe, rclone embedded
+./target/release/nuage.exe --cli scan               # read-only smoke test
 ```
 
 Do not run `scan --auto`, `sync`, `add` or `clean` against a real user config
 unless the user explicitly asked. The GUI must stay responsive: long operations
 (scan, sync) run in a worker thread (`App._run_bg`) and touch Tk only via
-`after()`.
+`after()` (Rust GUI: worker threads + a channel polled every 200 ms).
 
 ## Style & workflow
 
