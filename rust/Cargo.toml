@@ -12,8 +12,22 @@ path = "src/main.rs"
 [features]
 # Embed the deflated rclone binary into the exe (release packaging).
 # Dev builds (default) leave it out and resolve rclone from vendor/ or
-# PATH at runtime, like the Python app's find_rclone().
+# PATH at runtime. With this feature, build.rs downloads rclone from
+# downloads.rclone.org into vendor/ and deflates it itself — no Python
+# helper scripts needed on a fresh clone.
 embed-rclone = []
+
+# Build-script only (never linked into the exe): build.rs downloads and
+# deflates the rclone binary for --features embed-rclone.
+[build-dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+# Windows exe icon (Explorer / taskbar), embedded by build.rs via winresource
+# (host-gated, like the PyInstaller --icon flag used to do).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

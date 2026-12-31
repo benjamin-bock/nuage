@@ -5,7 +5,7 @@
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now nuage.service
 # The packaged binary is expected at ~/bin/nuage/Nuage;
-# otherwise adapt ExecStart to point at savesync.py + python3.
+# otherwise adapt ExecStart to the real path of the packaged binary.
 
 [Unit]
 Description=Nuage (game saves <-> cloud sync)

@@ -1,13 +1,13 @@
-# binaires rclone embarqués (400 Mo) -> les récupérer via scripts/fetch_rclone.py
+# rclone binaries, downloaded automatically by rust/build.rs when building
+# with --features embed-rclone (~400 MB, not committed)
 vendor/
-# build PyInstaller
-dist/
-build/
-*.spec
-# python
+vendor.bak/
+
+# Python leftovers (the Python app lives on the archive/python-app branch)
 __pycache__/
 *.pyc
-# divers
+
+# misc
 *.log
 .DS_Store
 Thumbs.db

@@ -17,64 +17,35 @@ jobs:
         include:
           - os: windows-latest
             target: windows-amd64
-            add-data: "vendor/windows-amd64/rclone.exe;vendor/windows-amd64"
-            add-icons: "packaging/icons;icons"
-            icon-args: "--icon packaging/icons/app.ico"
-            artifact: dist/Nuage.exe
+            ext: ".exe"
+            asset: Nuage-windows-amd64.exe
           - os: ubuntu-latest
             target: linux-amd64
-            add-data: "vendor/linux-amd64/rclone:vendor/linux-amd64"
-            add-icons: "packaging/icons:icons"
-            icon-args: ""
-            artifact: dist/Nuage
+            ext: ""
+            asset: Nuage-linux-amd64
           - os: macos-latest
             target: macos-arm64
-            add-data: "vendor/macos-arm64/rclone:vendor/macos-arm64"
-            add-icons: "packaging/icons:icons"
-            icon-args: "--icon Nuage.icns"
-            artifact: dist/Nuage
+            ext: ""
+            asset: Nuage-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: fetch rclone binaries
-        run: python scripts/fetch_rclone.py
+      # rust/build.rs downloads the platform rclone into vendor/ and
+      # deflates it itself — no Python, no extra fetch step needed.
+      - name: build (rclone embedded automatically)
+        working-directory: rust
+        run: cargo build --release --features embed-rclone
 
-      - name: install pyinstaller
-        run: pip install pyinstaller
-
-      - name: build macOS icns
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p Nuage.iconset
-          cp packaging/icons/app-16.png   Nuage.iconset/icon_16x16.png
-          cp packaging/icons/app-32.png   Nuage.iconset/icon_16x16@2x.png
-          cp packaging/icons/app-32.png   Nuage.iconset/icon_32x32.png
-          cp packaging/icons/app-64.png   Nuage.iconset/icon_32x32@2x.png
-          cp packaging/icons/app-128.png  Nuage.iconset/icon_128x128.png
-          cp packaging/icons/app-256.png  Nuage.iconset/icon_128x128@2x.png
-          cp packaging/icons/app-256.png  Nuage.iconset/icon_256x256.png
-          cp packaging/icons/app-512.png  Nuage.iconset/icon_256x256@2x.png
-          cp packaging/icons/app-512.png  Nuage.iconset/icon_512x512.png
-          cp packaging/icons/app-1024.png Nuage.iconset/icon_512x512@2x.png
-          iconutil -c icns Nuage.iconset -o Nuage.icns
-
-      - name: build exe
-        run: >
-          pyinstaller --onefile --windowed --name Nuage
-          --add-data "${{ matrix.add-data }}"
-          --add-data "${{ matrix.add-icons }}"
-          ${{ matrix.icon-args }}
-          savesync.py
+      - name: stage binary under its release asset name
+        run: cp "rust/target/release/nuage${{ matrix.ext }}" "${{ matrix.asset }}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Nuage-${{ matrix.target }}
-          path: ${{ matrix.artifact }}
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -83,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # requis pour --generate-notes (gh a besoin de l'historique git)
+          fetch-depth: 0   # required for --generate-notes (gh needs the git history)
 
       - uses: actions/download-artifact@v4
         with:
@@ -100,16 +71,16 @@ jobs:
           prerelease=""
           case "$tag" in v0.*) prerelease="--prerelease" ;; esac
           ls -R release-bin || true
-          # supprime une ancienne release pour ce tag (re-tag = tag deplace -> release "untagged")
+          # delete an older release for this tag (re-tag = moved tag -> "untagged" release)
           gh api --paginate "repos/{owner}/{repo}/releases?per_page=100" \
             --jq ".[] | select(.tag_name==\"$tag\") | .id" \
             | while read -r id; do gh api -X DELETE "repos/{owner}/{repo}/releases/$id" || true; done
           gh release create "$tag" --title "Nuage $tag" --generate-notes $prerelease
-          # renomme pour eviter les collisions de noms (linux/macos = "Nuage")
+          # flatten the per-artifact dirs; asset names already match what the
+          # in-app updater expects (Nuage-windows-amd64.exe, Nuage-linux-*,
+          # Nuage-macos-*)
           mkdir -p dist-release
-          cp release-bin/Nuage-windows-amd64/Nuage.exe dist-release/Nuage-windows-amd64.exe
-          cp release-bin/Nuage-linux-amd64/Nuage     dist-release/Nuage-linux-amd64
-          cp release-bin/Nuage-macos-arm64/Nuage     dist-release/Nuage-macos-arm64
+          find release-bin -type f -name 'Nuage-*' -exec cp {} dist-release/ \;
           ls -la dist-release
           # checksums so the in-app updater can verify downloads (SHA-256)
           (cd dist-release && sha256sum Nuage-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
