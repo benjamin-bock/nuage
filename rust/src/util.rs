@@ -121,3 +121,71 @@ pub(crate) fn run_capture(
 ) -> io::Result<String> {
     Ok(run_capture_full(program, args, timeout_secs)?.stdout)
 }
+
+/// Program + arguments used to open `path` with the OS default handler
+/// (file manager for folders, default app for files). Pure so the command
+/// construction is unit-testable on any host.
+pub(crate) fn open_command(os: &str, path: &str) -> (String, Vec<String>) {
+    match os {
+        // `cmd /c start "" <path>` is the classic ShellExecute equivalent and
+        // works for both files and folders; the empty first quoted arg is the
+        // window title `start` expects.
+        "windows" => (
+            "cmd".to_string(),
+            vec![
+                "/c".to_string(),
+                "start".to_string(),
+                String::new(),
+                path.to_string(),
+            ],
+        ),
+        "macos" => ("open".to_string(), vec![path.to_string()]),
+        _ => ("xdg-open".to_string(), vec![path.to_string()]),
+    }
+}
+
+/// Open a file or folder with the OS default handler. Fire-and-forget:
+/// returns as soon as the child is spawned. On Windows the child is spawned
+/// WITHOUT a console window (CREATE_NO_WINDOW), per the project's
+/// "no visible child processes" rule.
+pub(crate) fn open_path(path: &Path) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let p = path.to_string_lossy().to_string();
+    let (prog, args) = open_command(std::env::consts::OS, &p);
+    let mut cmd = Command::new(prog);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.spawn()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_command_windows_uses_hidden_cmd_start() {
+        let (prog, args) = open_command("windows", "C:/Users/bob/saves");
+        assert_eq!(prog, "cmd");
+        assert_eq!(args, vec!["/c", "start", "", "C:/Users/bob/saves"]);
+    }
+
+    #[test]
+    fn open_command_unix_uses_default_openers() {
+        assert_eq!(
+            open_command("macos", "/home/bob/saves"),
+            ("open".to_string(), vec!["/home/bob/saves".to_string()])
+        );
+        assert_eq!(
+            open_command("linux", "/home/bob/saves"),
+            ("xdg-open".to_string(), vec!["/home/bob/saves".to_string()])
+        );
+    }
+}

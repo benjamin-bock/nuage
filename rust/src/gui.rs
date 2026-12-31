@@ -196,11 +196,30 @@ pub(crate) fn worker_log(tx: &Sender<UiMsg>) -> impl Fn(&str) + Send + Sync + 's
 
 // ---------------------------------------------------- dialog state ----
 
+/// Toast severity — drives the accent color (Catppuccin Mocha palette,
+/// same as the rest of the GUI).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToastKind {
+    Info,
+    Ok,
+    Err,
+}
+
+impl ToastKind {
+    pub(crate) fn color(self) -> egui::Color32 {
+        match self {
+            ToastKind::Info => egui::Color32::from_rgb(0x89, 0xdc, 0xeb),
+            ToastKind::Ok => egui::Color32::from_rgb(0xa6, 0xe3, 0xa1),
+            ToastKind::Err => egui::Color32::from_rgb(0xf3, 0x8b, 0xa8),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ToastState {
     pub title: String,
     pub text: String,
-    pub ok: bool,
+    pub kind: ToastKind,
     pub shown_at: Instant,
 }
 
@@ -208,7 +227,12 @@ pub(crate) fn toast_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("nuage_toast")
 }
 
+pub(crate) fn settings_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("nuage_settings")
+}
+
 /// Settings dialog state (port of SettingsDialog's tk variables).
+#[derive(PartialEq)]
 pub(crate) struct SettingsState {
     pub provider: String,
     pub local_path: String,
@@ -254,6 +278,12 @@ impl SettingsState {
             game_toast: cfg.game_toast,
             update_check: cfg.update_check,
         }
+    }
+
+    /// True when the edited values differ from the saved config — used by
+    /// the unsaved-changes guard when the settings window is closed.
+    pub(crate) fn is_dirty(&self, cfg: &Config) -> bool {
+        *self != Self::from_cfg(cfg)
     }
 }
 
@@ -326,6 +356,7 @@ pub(crate) struct GuiApp {
     // dialogs
     pub settings: Option<SettingsState>,
     pub settings_error: Option<String>,
+    pub settings_confirm_discard: bool,
     pub scan_results: Option<Vec<(PathBuf, PathBuf)>>,
     pub scan_checked: Vec<bool>,
     pub remove_dlg: Option<(String, String)>,
@@ -349,6 +380,8 @@ pub(crate) struct GuiApp {
     pub tray_checked: bool,
     pub quitting: bool,
     pub pending_quit_at: Option<Instant>,
+    /// dev/testing hook state (NUAGE_DEV_SETTINGS env var)
+    pub dev_settings_opened: bool,
     #[cfg(windows)]
     pub tray: Option<TrayState>,
 }
@@ -369,6 +402,7 @@ impl GuiApp {
             toast: None,
             settings: None,
             settings_error: None,
+            settings_confirm_discard: false,
             scan_results: None,
             scan_checked: Vec::new(),
             remove_dlg: None,
@@ -391,6 +425,7 @@ impl GuiApp {
             tray_checked: false,
             quitting: false,
             pending_quit_at: None,
+            dev_settings_opened: false,
             #[cfg(windows)]
             tray: None,
         }
@@ -1010,25 +1045,31 @@ impl GuiApp {
     }
 
     pub(crate) fn show_toast(&mut self, stage: &str, game: &str) {
-        let (text, ok) = match stage {
-            "launch_sync" => ("🔄 Fetching the latest saves from the cloud…", true),
+        // No emoji here on purpose: the toast carries the Nuage logo and a
+        // colored accent bar, and emoji glyphs are not guaranteed to exist
+        // in egui's bundled fonts (they used to render as tofu boxes).
+        let (text, kind) = match stage {
+            "launch_sync" => (
+                "Fetching the latest saves from the cloud…",
+                ToastKind::Info,
+            ),
             "launch_ok" => (
-                "✓ Saves up to date — Nuage is watching this game. Have fun!",
-                true,
+                "Saves up to date — Nuage is watching this game. Have fun!",
+                ToastKind::Ok,
             ),
             "launch_err" => (
-                "⚠ Launch sync failed (see log) — saves may conflict.",
-                false,
+                "Launch sync failed (see log) — saves may conflict.",
+                ToastKind::Err,
             ),
-            "exit_sync" => ("🔄 Sending your saves to the cloud…", true),
-            "exit_ok" => ("✓ Saves backed up to the cloud.", true),
-            "exit_err" => ("⚠ Exit sync failed (see log).", false),
-            other => (other, true),
+            "exit_sync" => ("Sending your saves to the cloud…", ToastKind::Info),
+            "exit_ok" => ("Saves backed up to the cloud.", ToastKind::Ok),
+            "exit_err" => ("Exit sync failed (see log).", ToastKind::Err),
+            other => (other, ToastKind::Info),
         };
         self.toast = Some(ToastState {
-            title: format!("☁ Nuage — {game}"),
+            title: game.to_string(),
             text: text.to_string(),
-            ok,
+            kind,
             shown_at: Instant::now(),
         });
     }
@@ -1316,6 +1357,21 @@ impl GuiApp {
                     self.check_updates_bg();
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui.button("Open log file").clicked() {
+                    if let Err(e) = util::open_path(&applog::log_path()) {
+                        self.error_popup = Some(format!("Could not open the log file: {e}"));
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("Open config folder").clicked() {
+                    if let Err(e) = util::open_path(&config::config_dir()) {
+                        self.error_popup =
+                            Some(format!("Could not open the config folder: {e}"));
+                    }
+                    ui.close_menu();
+                }
+                ui.separator();
                 if ui.button("About Nuage").clicked() {
                     self.show_about = true;
                     ui.close_menu();
@@ -1416,24 +1472,12 @@ impl GuiApp {
                             if r1.clicked() || r2.clicked() || r3.clicked() {
                                 clicked_key = Some(f.key.clone());
                             }
-                            r2.context_menu(|ui| {
-                                if ui.button("Sync now").clicked() {
-                                    self.do_sync_folder(f.key.clone());
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                if ui.button("Rename…").clicked() {
-                                    self.selected = Some(f.key.clone());
-                                    self.do_rename();
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                if ui.button("Remove from list…").clicked() {
-                                    self.selected = Some(f.key.clone());
-                                    self.do_remove();
-                                    ui.close_menu();
-                                }
-                            });
+                            // right-click anywhere on the row opens the same menu
+                            for r in [&r1, &r2, &r3] {
+                                r.context_menu(|ui| {
+                                    self.folder_context_menu(ui, &f.key, &f.path)
+                                });
+                            }
                             ui.end_row();
                         }
                     });
@@ -1448,6 +1492,37 @@ impl GuiApp {
                 )
                 .weak(),
             );
+        }
+    }
+
+    /// Right-click menu on a watched-folder row (any column).
+    fn folder_context_menu(&mut self, ui: &mut egui::Ui, key: &str, path: &str) {
+        if ui.button("Sync now").clicked() {
+            self.do_sync_folder(key.to_string());
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Open save folder").clicked() {
+            if let Err(e) = util::open_path(std::path::Path::new(path)) {
+                self.error_popup = Some(format!("Could not open the folder: {e}"));
+            }
+            ui.close_menu();
+        }
+        if ui.button("Copy path").clicked() {
+            ui.ctx().copy_text(path.to_string());
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Rename…").clicked() {
+            self.selected = Some(key.to_string());
+            self.do_rename();
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Remove from list…").clicked() {
+            self.selected = Some(key.to_string());
+            self.do_remove();
+            ui.close_menu();
         }
     }
 
@@ -1569,6 +1644,13 @@ impl eframe::App for GuiApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        // dev/testing hook: NUAGE_DEV_SETTINGS=1 auto-opens the settings
+        // window on the first frame (used by the GUI smoke tests; inert
+        // unless the env var is set).
+        if !self.dev_settings_opened && std::env::var_os("NUAGE_DEV_SETTINGS").is_some() {
+            self.dev_settings_opened = true;
+            self.open_settings();
+        }
         self.check_toast_timeout(ctx);
 
         egui::TopBottomPanel::top("menubar").show(ctx, |ui| {
@@ -1633,6 +1715,38 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_state_dirty_tracking() {
+        let cfg = Config::default();
+        let st = SettingsState::from_cfg(&cfg);
+        // untouched state matches the config -> not dirty
+        assert!(!st.is_dirty(&cfg));
+        // any edited field -> dirty
+        let mut edited = SettingsState::from_cfg(&cfg);
+        edited.remote_dir = "OtherRoot/".to_string();
+        assert!(edited.is_dirty(&cfg));
+        let mut edited = SettingsState::from_cfg(&cfg);
+        edited.game_watch = !cfg.game_watch;
+        assert!(edited.is_dirty(&cfg));
+        let mut edited = SettingsState::from_cfg(&cfg);
+        edited.period = "10 minutes".to_string();
+        if edited.period != st.period {
+            assert!(edited.is_dirty(&cfg));
+        }
+        // editing back to the original value -> clean again
+        let mut edited = SettingsState::from_cfg(&cfg);
+        edited.remote_dir = "changed".to_string();
+        edited.remote_dir = st.remote_dir.clone();
+        assert!(!edited.is_dirty(&cfg));
+    }
+
+    #[test]
+    fn toast_kind_colors_are_distinct() {
+        assert_ne!(ToastKind::Info.color(), ToastKind::Ok.color());
+        assert_ne!(ToastKind::Ok.color(), ToastKind::Err.color());
+        assert_ne!(ToastKind::Info.color(), ToastKind::Err.color());
+    }
 
     #[test]
     fn period_labels_match_python() {
