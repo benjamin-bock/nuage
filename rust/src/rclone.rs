@@ -137,11 +137,26 @@ fn extract_embedded() -> Option<PathBuf> {
         .join("nuage")
         .join(format!("rclone-{:x}", blob::RCLONE_BLOB.len()));
     let target = dir.join(exe_name());
-    if target.is_file() {
-        return Some(target);
+    if !target.is_file() {
+        decompress_to(blob::RCLONE_BLOB, &target).ok()?;
     }
-    decompress_to(blob::RCLONE_BLOB, &target).ok()?;
+    // File::create yields 0644: without the exec bit every rclone invocation
+    // fails with EACCES on Linux/macOS (Windows has no exec bit, which is why
+    // this only shows up off Windows). Also repairs caches left by older builds.
+    make_executable(&target).ok()?;
     Some(target)
+}
+
+/// Mark the extracted rclone executable on unix (no-op on Windows).
+#[cfg(unix)]
+fn make_executable(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p, fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_p: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 pub fn find_rclone() -> Option<PathBuf> {
@@ -255,6 +270,29 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn make_executable_sets_exec_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("exec");
+        let target = dir.join("rclone");
+        fs::write(&target, b"fake").unwrap();
+        // fresh files carry no exec bit — the bug: extracted rclone was not runnable
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o111, 0);
+        make_executable(&target).unwrap();
+        assert_ne!(fs::metadata(&target).unwrap().permissions().mode() & 0o111, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(unix, feature = "embed-rclone"))]
+    #[test]
+    fn embedded_blob_extracts_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = extract_embedded().expect("embedded blob present in this build");
+        let mode = fs::metadata(&p).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0, "extracted rclone must be executable");
     }
 
     #[test]
