@@ -26,7 +26,7 @@ def cmd_init(args) -> int:
     cfg["engine"] = _prompt("Engine: bisync (sync) or copy (backup)", cfg["engine"])
     cfg["conflict_resolve"] = _prompt("Conflicts: newer/older/larger/smaller", cfg["conflict_resolve"])
     cfg["interval_sec"] = int(_prompt("Sync interval (s) for watch", str(cfg["interval_sec"])))
-    roots = _prompt('Game install folders (where your games live, e.g. "C:\\Games"; '
+    roots = _prompt(f'Game install folders (where your games live, e.g. {core.game_root_hint()}; '
                     "semicolon-separated, empty to skip - auto-detects game exes)",
                     "; ".join(cfg.get("game_roots", [])))
     cfg["game_roots"] = core.parse_game_roots(roots)
@@ -46,7 +46,7 @@ def _print_game_exe_scan() -> None:
     roots = core.configured_game_roots(cfg)
     if not roots:
         print("Tip: tell Nuage where your games are installed to auto-detect their exes:")
-        print('  game-root --add "C:\\Games"   (or Settings -> Game install folders)')
+        print(f"  game-root --add {core.game_root_hint()}   (or Settings -> Game install folders)")
         return
     index = core.scan_game_exes(cfg, ttl=0)
     print(f"Game exes detected in {len(roots)} game root(s):")
@@ -229,7 +229,7 @@ def cmd_games(args) -> int:
                 print(f"  {d}: {', '.join(exes)}")
     else:
         print('\nNo game root configured — add one to auto-detect exes: '
-              'game-root --add "C:\\Games"')
+              f'game-root --add {core.game_root_hint()}')
     return 0
 
 
@@ -248,7 +248,7 @@ def cmd_game_root(args) -> int:
     cfg = core.load_config()
     roots = core.configured_game_roots(cfg)
     if not roots:
-        print('No game root configured. Add one: game-root --add "C:\\Games"')
+        print(f'No game root configured. Add one: game-root --add {core.game_root_hint()}')
         return 0
     print("Game roots (scanned for game exes):")
     for r in roots:
@@ -376,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check-update", help="check GitHub for a newer Nuage release").set_defaults(func=cmd_check_update)
     sub.add_parser("quota", help="show cloud/disk storage usage").set_defaults(func=cmd_quota)
     pgr = sub.add_parser("game-root", help="manage game install folders scanned for game exes")
-    pgr.add_argument("--add", metavar="PATH", help='add a game folder, e.g. "C:\\Games"')
+    pgr.add_argument("--add", metavar="PATH", help=f'add a game folder, e.g. {core.game_root_hint()}')
     pgr.add_argument("--remove", metavar="PATH", help="remove a game folder")
     pgr.set_defaults(func=cmd_game_root)
     return p

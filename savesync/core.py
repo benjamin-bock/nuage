@@ -1945,6 +1945,12 @@ def parse_game_roots(text: str) -> list[str]:
     return [r.strip() for r in str(text).split(";") if r.strip()]
 
 
+def game_root_hint() -> str:
+    """Example game install folder for user-facing tips and help texts,
+    adapted to the platform (a Windows path example is useless on Linux)."""
+    return '"C:\\Games"' if system() == "Windows" else '"~/Games"'
+
+
 def configured_game_roots(cfg: dict) -> list[Path]:
     """Existing directories from the user-configured "game_roots" list
     (folders where games are installed, e.g. C:\\Games). Deduplicated,

@@ -222,7 +222,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(roots_frame, text="📂 Browse…",
                    command=self._browse_game_root).pack(side="left", padx=(4, 0))
         add_row(8, "Game install folders", roots_frame,
-                'where games are installed, e.g. "C:\\Games" — scanned to auto-detect game exes')
+                f'where games are installed, e.g. {core.game_root_hint()} — scanned to auto-detect game exes')
 
         # 9+: boolean options
         for j, (label, key, hint) in enumerate(self.BOOLS):
