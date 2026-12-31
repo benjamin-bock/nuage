@@ -60,8 +60,7 @@ pub const SWITCH_EMU_DIRS: &[&str] = &[
     "fritchii", "eden", "yuzu", "suyu", "sudachi", "citron", "torzu", "pomzu", "mimisu",
 ];
 
-#[cfg(windows)]
-const KF_DOCUMENTS: &str = "Personal";
+pub(crate) const KF_DOCUMENTS: &str = "Personal";
 #[cfg(windows)]
 const KF_SAVED_GAMES: &str = "{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}";
 
@@ -399,8 +398,7 @@ fn add_root(roots: &mut Vec<PathBuf>, p: PathBuf) {
     roots.push(p);
 }
 
-#[cfg(unix)]
-fn xdg(env_var: &str, default: PathBuf) -> PathBuf {
+pub(crate) fn xdg(env_var: &str, default: PathBuf) -> PathBuf {
     std::env::var_os(env_var)
         .map(PathBuf::from)
         .unwrap_or(default)
@@ -475,7 +473,7 @@ fn expand_vars(s: &str) -> String {
 /// Resolved Windows known folder from the registry (HKCU User Shell
 /// Folders) — handles folder redirection (Documents -> OneDrive…).
 #[cfg(windows)]
-fn windows_known_folder(value_name: &str) -> Option<PathBuf> {
+pub(crate) fn windows_known_folder(value_name: &str) -> Option<PathBuf> {
     let raw = windows_registry_string(
         r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
         value_name,
@@ -486,6 +484,11 @@ fn windows_known_folder(value_name: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn windows_known_folder(_value_name: &str) -> Option<PathBuf> {
+    None
 }
 
 /// Known game-save roots, per platform (+ extra_roots from the config).
@@ -950,8 +953,11 @@ pub fn scan_with(
         }
         if let Some(cloud_root) = local_cloud_root_for(&p) {
             log(&format!(
-                "  skipped (inside {}, already synced by its cloud client): {}",
-                cloud_root.display(),
+                "  skipped (inside {}, already synced by its cloud client — watching it would duplicate the data): {}",
+                cloud_root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
                 p.display()
             ));
             continue;
@@ -962,12 +968,16 @@ pub fn scan_with(
 }
 
 /// Port of scan(): wire the real roots + dedicated detectors, then run the
-/// core logic. Read-only. (The opt-in Ludusavi manifest lookup is not wired
-/// yet — it lands with the manifest module.)
+/// core logic. Read-only. The opt-in Ludusavi manifest lookup
+/// (manifest_lookup config, default OFF) extends the candidates.
 pub fn scan(cfg: &Config, log: &dyn Fn(&str)) -> Vec<(PathBuf, PathBuf)> {
     let mut extra = emu_save_roots();
     extra.extend(tequila_save_roots(None));
     extra.extend(switch_emu_save_roots(None));
+    // optional save-location database (Ludusavi manifest, MIT) — opt-in
+    if cfg.manifest_lookup {
+        extra.extend(crate::manifest::suggest(cfg, log, None));
+    }
     let inputs = ScanInputs {
         roots: scan_roots(cfg),
         install_roots: install_roots(cfg),

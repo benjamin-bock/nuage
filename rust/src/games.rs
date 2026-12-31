@@ -225,7 +225,7 @@ pub fn configured_game_roots(cfg: &Config) -> Vec<PathBuf> {
         if raw.trim().is_empty() {
             continue; // blank entry — Path("") would mean the current directory
         }
-        let p = crate::detect::expand_user(Path::new(raw));
+        let p = crate::util::normalize_path(crate::detect::expand_user(Path::new(raw)));
         let key = p.to_string_lossy().to_lowercase();
         if p.is_dir()
             && !roots
@@ -322,7 +322,7 @@ pub fn scan_game_exes(
                 .collect();
             if !exes.is_empty() {
                 index.entry(gname).or_insert(GameDirInfo {
-                    dir: gd.to_string_lossy().to_string(),
+                    dir: crate::util::normalize_path(gd).to_string_lossy().to_string(),
                     name: raw_name,
                     exes,
                 });

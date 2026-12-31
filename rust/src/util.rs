@@ -2,7 +2,20 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Rebuild a path from its components: on Windows this normalizes '/'
+/// separators to '\', like str(Path) does in the Python app (manifest
+/// templates and config entries often carry forward slashes).
+#[cfg(windows)]
+pub(crate) fn normalize_path(p: PathBuf) -> PathBuf {
+    p.components().collect()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn normalize_path(p: PathBuf) -> PathBuf {
+    p
+}
 
 /// Rename `from` onto `to`, replacing `to` when it already exists.
 ///

@@ -17,7 +17,7 @@ embed-rclone = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 fs2 = "0.4"
@@ -26,6 +26,8 @@ sha2 = "0.10"
 # HTTPS GET for the opt-in manifest download and the opt-out update check
 # (rustls; no native TLS dependency).
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+# Manifest path-template expansion (<winDocuments>/*.sav style globs).
+glob = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.5"

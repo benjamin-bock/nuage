@@ -13,6 +13,7 @@ mod folders;
 mod games;
 mod http;
 mod log;
+mod manifest;
 mod rclone;
 mod sync;
 mod updater;
@@ -80,13 +81,35 @@ fn cmd_list() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Read-only summary of the game exes found in the configured game roots
+/// (port of the Python CLI's _print_game_exe_scan).
+fn print_game_exe_scan(cfg: &config::Config) {
+    let roots = games::configured_game_roots(cfg);
+    if roots.is_empty() {
+        println!("Tip: tell Nuage where your games are installed to auto-detect their exes:");
+        println!("  game-root --add \"C:\\Games\"   (or Settings -> Game install folders)");
+        return;
+    }
+    let index = games::scan_game_exes(cfg, None, &games::default_scan_listdir, 0);
+    println!("Game exes detected in {} game root(s):", roots.len());
+    if index.is_empty() {
+        println!("  (none found — check the configured folders)");
+    }
+    let mut sorted: Vec<(&String, &games::GameDirInfo)> = index.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    for (_, info) in sorted {
+        println!("  {}: {}", info.dir, info.exes.join(", "));
+    }
+}
+
 /// Read-only: detect save folders, same output as the Python CLI `scan`
-/// (without --auto; the game-exe scan lines come with the game phase).
+/// (without --auto; --auto lands with the init/setup phase).
 fn cmd_scan() -> ExitCode {
     let cfg = config::load_config();
     let found = detect::scan(&cfg, &log::default_log);
     if found.is_empty() {
         println!("No save folder detected.");
+        print_game_exe_scan(&cfg);
         return ExitCode::SUCCESS;
     }
     let total = found.len();
@@ -97,6 +120,7 @@ fn cmd_scan() -> ExitCode {
     }
     if new.is_empty() {
         println!("Nothing new — every detected folder is already watched.");
+        print_game_exe_scan(&cfg);
         return ExitCode::SUCCESS;
     }
     println!("Detected save folders:");
@@ -104,6 +128,7 @@ fn cmd_scan() -> ExitCode {
         println!("  [{i}] {}", p.display());
     }
     println!("Manual add: add \"<path>\"   |   add all: scan --auto");
+    print_game_exe_scan(&cfg);
     ExitCode::SUCCESS
 }
 
