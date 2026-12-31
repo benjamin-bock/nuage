@@ -1,6 +1,6 @@
 [package]
 name = "nuage"
-version = "0.4.2"
+version = "1.0.0"
 edition = "2021"
 description = "Nuage — keep PC game save folders in sync with your own cloud storage (Rust rewrite)"
 license = "MIT"
