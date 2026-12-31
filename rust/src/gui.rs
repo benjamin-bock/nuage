@@ -1496,6 +1496,13 @@ impl GuiApp {
                 )
                 .weak(),
             );
+            ui.label(
+                egui::RichText::new(
+                    "First run? Open File → Settings… to connect your cloud first.",
+                )
+                .weak()
+                .small(),
+            );
         }
     }
 
@@ -1531,7 +1538,16 @@ impl GuiApp {
     }
 
     fn ui_log_panel(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("📜 Log").strong());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("📜 Log").strong());
+            if ui
+                .small_button("Clear view")
+                .on_hover_text("Clear the log pane — the log file on disk is kept")
+                .clicked()
+            {
+                self.log_lines.clear();
+            }
+        });
         let lines: Vec<(String, LogTag)> = self.log_lines.clone();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1556,28 +1572,41 @@ impl GuiApp {
             "auto-sync off"
         };
         let mins = (self.cfg.interval_sec / 60).max(1);
-        let mut quota_txt = String::new();
-        if let Some(q) = sync::cached_quota() {
-            if let Some(pct) = q.pct {
-                let label = if q.source == "cloud" { "cloud" } else { "disk" };
-                let warn = if pct >= sync::QUOTA_WARN_PCT { " ⚠" } else { "" };
-                let total = q
-                    .total
-                    .map(|t| sync::fmt_bytes(Some(t as f64)))
-                    .unwrap_or_default();
-                quota_txt = format!(
-                    "   |   {label}: {pct:.0}% full ({}/{total}){warn}",
-                    sync::fmt_bytes(Some(q.used as f64))
-                );
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "Cloud: {}:{}   |   engine: {}   |   {n} folder(s)   |   {auto} (every {mins} min)",
+                self.cfg.remote, self.cfg.remote_dir, self.cfg.engine
+            ));
+            if let Some(q) = sync::cached_quota() {
+                if let Some(pct) = q.pct {
+                    let label = if q.source == "cloud" { "cloud" } else { "disk" };
+                    let total = q
+                        .total
+                        .map(|t| sync::fmt_bytes(Some(t as f64)))
+                        .unwrap_or_default();
+                    let warn = pct >= sync::QUOTA_WARN_PCT;
+                    let txt = format!(
+                        "   |   {label}: {pct:.0}% full ({}/{total}){}",
+                        sync::fmt_bytes(Some(q.used as f64)),
+                        if warn { " ⚠" } else { "" }
+                    );
+                    let mut rt = egui::RichText::new(txt);
+                    if warn {
+                        // storage almost full: make it impossible to miss
+                        rt = rt
+                            .color(egui::Color32::from_rgb(0xf3, 0x8b, 0xa8))
+                            .strong();
+                    }
+                    let resp = ui.label(rt);
+                    if warn {
+                        resp.on_hover_text(
+                            "Storage almost full — free some space or pick another cloud root folder",
+                        );
+                    }
+                }
             }
-        }
-        ui.label(format!(
-            "Cloud: {}:{}   |   engine: {}   |   {n} folder(s)   |   {auto} (every {mins} min){quota_txt}   |   config: {}",
-            self.cfg.remote,
-            self.cfg.remote_dir,
-            self.cfg.engine,
-            config::config_path().display()
-        ));
+            ui.label(format!("   |   config: {}", config::config_path().display()));
+        });
     }
 }
 

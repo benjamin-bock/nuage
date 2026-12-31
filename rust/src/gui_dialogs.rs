@@ -673,6 +673,21 @@ impl GuiApp {
                     ui.add_space(6.0);
                     ui.label("Free & open source — MIT License");
                     ui.hyperlink("https://github.com/benjamin-bock/nuage");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Open log file").clicked() {
+                            if let Err(e) = crate::util::open_path(&crate::log::log_path()) {
+                                self.error_popup =
+                                    Some(format!("Could not open the log file: {e}"));
+                            }
+                        }
+                        if ui.small_button("Open config folder").clicked() {
+                            if let Err(e) = crate::util::open_path(&crate::config::config_dir()) {
+                                self.error_popup =
+                                    Some(format!("Could not open the config folder: {e}"));
+                            }
+                        }
+                    });
                     ui.add_space(8.0);
                     if ui.button("OK").clicked() {
                         ok_clicked = true;
