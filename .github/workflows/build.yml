@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -42,6 +44,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Unit tests run in CI too (they never touch the real user config:
+      # injectable cfg/runners + temp dirs).
+      - name: test
+        working-directory: rust
+        run: cargo test
+
       # rust/build.rs downloads the platform rclone into vendor/ and
       # deflates it itself — no Python, no extra fetch step needed.
       - name: build (rclone embedded automatically)
@@ -51,7 +59,9 @@ jobs:
       - name: stage binary under its release asset name
         run: cp "rust/target/release/nuage${{ matrix.ext }}" "${{ matrix.asset }}"
 
+      # PR runs are pure validation (build + test): no artifact upload.
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
