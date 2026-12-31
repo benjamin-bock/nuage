@@ -209,7 +209,10 @@ impl GuiApp {
                                     }
                                 });
                                 ui.label(
-                                    egui::RichText::new("where games are installed, e.g. \"C:\\Games\" — scanned to auto-detect game exes")
+                                    egui::RichText::new(format!(
+                                        "where games are installed, e.g. {} — scanned to auto-detect game exes",
+                                        crate::games::game_root_hint()
+                                    ))
                                         .weak()
                                         .small(),
                                 );

@@ -1528,7 +1528,12 @@ def key_for(path: str | Path, root: str | Path | None = None) -> str:
             (r for r in candidates if str(path).lower().startswith(str(r).lower())),
             path.parent,
         )
-    rel = os.path.relpath(str(path), str(root))
+    # Normalize separators before relativizing: os.path.relpath is OS-dependent
+    # (posixpath treats '\\' as a plain character), which mangled Windows-style
+    # paths on Linux/macOS (Wine/Proton prefixes, configs shared between
+    # machines) into keys like ".._C__root_Game_Saves". With forward slashes
+    # the same logical path yields the same key on every OS.
+    rel = os.path.relpath(str(path).replace("\\", "/"), str(root).replace("\\", "/"))
     key = re.sub(r'[\\/:*?"<>|]', "_", rel)
     if len(key) > MAX_KEY_LEN:
         # readable prefix + hash of the full key: short, unique, filesystem-safe
@@ -1692,7 +1697,7 @@ def set_game_exe(key: str, exes: list[str], cfg: dict | None = None,
         raise KeyError(f"unknown key: {key}")
     cleaned: list[str] = []
     for exe in exes:
-        name = Path(str(exe).strip().strip('"')).name
+        name = _exe_basename(exe)
         if name and name.lower() not in [e.lower() for e in cleaned]:
             cleaned.append(name)
     if cleaned:
@@ -1846,10 +1851,18 @@ _NON_GAME_EXES = {
 _EXE_STRIP_RE = re.compile(r"[^a-z0-9]+")
 
 
+def _exe_basename(name: str) -> str:
+    """Basename of an exe path, separator-agnostic: Path.name only honors the
+    host OS separator, so Windows-style paths (Wine/Proton prefixes, Heroic,
+    configs shared between machines) kept their whole string on Linux."""
+    cleaned = str(name).strip().strip('"').rstrip("/\\")
+    return re.split(r"[\\/]", cleaned)[-1]
+
+
 def _norm_exe(name: str) -> str:
     """Normalize an executable name for comparison: basename, lowercase,
     without '.exe', alphanumerics only ('Stardew Valley.exe' -> 'stardewvalley')."""
-    stem = Path(str(name).strip().strip('"')).name
+    stem = _exe_basename(name)
     if stem.lower().endswith(".exe"):
         stem = stem[:-4]
     return _EXE_STRIP_RE.sub("", stem.lower())
@@ -1938,6 +1951,12 @@ def parse_game_roots(text: str) -> list[str]:
     """Parse a semicolon-separated game-roots string (Settings field, setup
     prompts, CLI) into a clean list of folder paths."""
     return [r.strip() for r in str(text).split(";") if r.strip()]
+
+
+def game_root_hint() -> str:
+    """Example game install folder for user-facing tips and help texts,
+    adapted to the platform (a Windows path example is useless on Linux)."""
+    return '"C:\\Games"' if system() == "Windows" else '"~/Games"'
 
 
 def configured_game_roots(cfg: dict) -> list[Path]:

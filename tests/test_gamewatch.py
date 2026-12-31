@@ -26,6 +26,7 @@ class NormExeTests(unittest.TestCase):
         self.assertEqual(core._norm_exe("Stardew Valley.exe"), "stardewvalley")
         self.assertEqual(core._norm_exe("hollow_knight.exe"), "hollowknight")
         self.assertEqual(core._norm_exe("C:/Games/Terraria.exe"), "terraria")
+        self.assertEqual(core._norm_exe("C:\\Games\\Terraria\\Terraria.exe"), "terraria")
         self.assertEqual(core._norm_exe("terraria"), "terraria")
         self.assertEqual(core._norm_exe("  "), "")
 
@@ -376,6 +377,13 @@ class SetGameExeTests(unittest.TestCase):
                           cfg=self.cfg, log=lambda m: None)
         self.assertEqual(self.cfg["folders"][0]["game_exe"],
                          ["terraria.exe", "other.exe"])
+
+    def test_windows_style_path_basename(self):
+        # Windows-style exe paths (Wine/Proton, Heroic, shared configs) must
+        # reduce to their basename on every OS, not keep the whole string.
+        core.set_game_exe("K1", ["C:\\Games\\My Game.exe", "my game.exe"],
+                          cfg=self.cfg, log=lambda m: None)
+        self.assertEqual(self.cfg["folders"][0]["game_exe"], ["My Game.exe"])
 
     def test_clear(self):
         core.set_game_exe("K1", ["terraria.exe"], cfg=self.cfg, log=lambda m: None)

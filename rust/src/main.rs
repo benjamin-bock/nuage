@@ -189,7 +189,7 @@ fn print_game_exe_scan(cfg: &config::Config) {
     let roots = games::configured_game_roots(cfg);
     if roots.is_empty() {
         println!("Tip: tell Nuage where your games are installed to auto-detect their exes:");
-        println!("  game-root --add \"C:\\Games\"   (or Settings -> Game install folders)");
+        println!("  game-root --add {}   (or Settings -> Game install folders)", games::game_root_hint());
         return;
     }
     let index = games::scan_game_exes(cfg, None, &games::default_scan_listdir, 0);
@@ -269,7 +269,10 @@ fn cmd_init() -> ExitCode {
     cfg.interval_sec = interval.parse().unwrap_or(cfg.interval_sec);
     let roots_default = cfg.game_roots.join("; ");
     let roots = prompt(
-        "Game install folders (where your games live, e.g. \"C:\\Games\"; semicolon-separated, empty to skip - auto-detects game exes)",
+        &format!(
+            "Game install folders (where your games live, e.g. {}; semicolon-separated, empty to skip - auto-detects game exes)",
+            games::game_root_hint()
+        ),
         &roots_default,
     );
     cfg.game_roots = games::parse_game_roots(&roots);
@@ -367,7 +370,8 @@ fn cmd_games() -> ExitCode {
     let roots = games::configured_game_roots(&cfg);
     if roots.is_empty() {
         println!(
-            "\nNo game root configured — add one to auto-detect exes: game-root --add \"C:\\Games\""
+            "\nNo game root configured — add one to auto-detect exes: game-root --add {}",
+            games::game_root_hint()
         );
         return ExitCode::SUCCESS;
     }
@@ -561,7 +565,7 @@ fn cmd_game_root(args: &[String]) -> ExitCode {
     // list (default)
     let roots = games::configured_game_roots(&cfg);
     if roots.is_empty() {
-        println!("No game root configured. Add one: game-root --add \"C:\\Games\"");
+        println!("No game root configured. Add one: game-root --add {}", games::game_root_hint());
         return ExitCode::SUCCESS;
     }
     println!("Game roots (scanned for game exes):");

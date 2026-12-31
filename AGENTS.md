@@ -180,6 +180,7 @@ no external API). Read this before changing it:
 ## Testing
 
 ```bash
+python scripts/fetch_rclone.py                      # vendored current rclone (see notes below)
 python -m py_compile savesync.py savesync/*.py     # syntax check
 python -m unittest discover -s tests -v            # unit tests (stdlib only)
 python savesync.py --cli scan                      # read-only smoke test on this PC
@@ -187,8 +188,26 @@ python savesync.py --cli scan                      # read-only smoke test on thi
 cd rust
 cargo test                                          # Rust unit tests (113)
 cargo build --release --features embed-rclone       # release exe, rclone embedded
-./target/release/nuage.exe --cli scan               # read-only smoke test
+./target/release/nuage --cli scan                   # read-only smoke test (nuage.exe on Windows)
 ```
+
+Test environment notes (learned on a fresh Ubuntu machine):
+
+- `tests/test_divergence_integration.py` runs the **real** rclone binary.
+  `find_rclone()` prefers `vendor/` over PATH, so run `scripts/fetch_rclone.py`
+  first: an old system rclone (e.g. 1.60) rejects the bisync flags the app
+  passes (`--compare`, `--resilient`, `--recover`, `--max-lock`,
+  `--conflict-resolve`) and those tests fail with "unknown flag".
+- GUI tests (`tests/test_gui_settings.py`) skip cleanly when tkinter is
+  missing; install `python3-tk` to actually run them.
+- `cargo test` / release builds on Linux need the system dev packages listed
+  in README ("Rust rewrite" section): `pkg-config`, `libgtk-3-dev`,
+  `libayatana-appindicator3-dev`, `libwayland-dev`, `libxkbcommon-dev`.
+- Path handling must stay separator-agnostic: Windows-style paths reach Linux
+  via Wine/Proton prefixes, Heroic and configs shared between machines.
+  `key_for`, `_norm_exe` and `set_game_exe` normalize separators for this
+  reason — keep it that way in both the Python app and the Rust port (their
+  keys and exe names must match).
 
 Do not run `scan --auto`, `sync`, `add` or `clean` against a real user config
 unless the user explicitly asked. The GUI must stay responsive: long operations

@@ -11,7 +11,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from savesync import gui  # noqa: E402
+try:
+    from savesync import gui  # noqa: E402
+except ImportError as exc:  # tkinter missing (minimal/headless Linux installs)
+    gui = None
+    _GUI_IMPORT_ERROR = exc
+else:
+    _GUI_IMPORT_ERROR = None
+
+
+def setUpModule():
+    # These tests exercise pure helpers, but savesync.gui imports tkinter at
+    # module load; skip cleanly where Tk is not installed instead of erroring.
+    if gui is None:
+        raise unittest.SkipTest(f"savesync.gui unavailable: {_GUI_IMPORT_ERROR}")
 
 
 class SplitJoinRemoteTests(unittest.TestCase):
