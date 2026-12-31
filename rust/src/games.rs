@@ -55,10 +55,14 @@ fn generic_norms() -> &'static HashSet<String> {
 /// without ".exe", alphanumerics only ("Stardew Valley.exe" -> "stardewvalley").
 pub fn norm_exe(name: &str) -> String {
     let trimmed = name.trim().trim_matches('"');
-    let base = Path::new(trimmed)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| trimmed.to_string());
+    // Separator-agnostic basename: Path::file_name only honors the host OS
+    // separator, so Windows-style paths (Wine/Proton prefixes, Heroic, shared
+    // configs) kept their whole string on Linux. Mirrors Python _exe_basename.
+    let base = trimmed
+        .trim_end_matches(|c| c == '/' || c == '\\')
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(trimmed);
     let lower = base.to_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
     stem.chars().filter(|c| c.is_ascii_alphanumeric()).collect()

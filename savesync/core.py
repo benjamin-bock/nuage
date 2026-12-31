@@ -1697,7 +1697,7 @@ def set_game_exe(key: str, exes: list[str], cfg: dict | None = None,
         raise KeyError(f"unknown key: {key}")
     cleaned: list[str] = []
     for exe in exes:
-        name = Path(str(exe).strip().strip('"')).name
+        name = _exe_basename(exe)
         if name and name.lower() not in [e.lower() for e in cleaned]:
             cleaned.append(name)
     if cleaned:
@@ -1851,10 +1851,18 @@ _NON_GAME_EXES = {
 _EXE_STRIP_RE = re.compile(r"[^a-z0-9]+")
 
 
+def _exe_basename(name: str) -> str:
+    """Basename of an exe path, separator-agnostic: Path.name only honors the
+    host OS separator, so Windows-style paths (Wine/Proton prefixes, Heroic,
+    configs shared between machines) kept their whole string on Linux."""
+    cleaned = str(name).strip().strip('"').rstrip("/\\")
+    return re.split(r"[\\/]", cleaned)[-1]
+
+
 def _norm_exe(name: str) -> str:
     """Normalize an executable name for comparison: basename, lowercase,
     without '.exe', alphanumerics only ('Stardew Valley.exe' -> 'stardewvalley')."""
-    stem = Path(str(name).strip().strip('"')).name
+    stem = _exe_basename(name)
     if stem.lower().endswith(".exe"):
         stem = stem[:-4]
     return _EXE_STRIP_RE.sub("", stem.lower())
