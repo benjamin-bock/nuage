@@ -1,0 +1,52 @@
+[package]
+name = "nuage"
+version = "0.4.2"
+edition = "2021"
+description = "Nuage — keep PC game save folders in sync with your own cloud storage (Rust rewrite)"
+license = "MIT"
+
+[[bin]]
+name = "nuage"
+path = "src/main.rs"
+
+[features]
+# Embed the deflated rclone binary into the exe (release packaging).
+# Dev builds (default) leave it out and resolve rclone from vendor/ or
+# PATH at runtime, like the Python app's find_rclone().
+embed-rclone = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+fs2 = "0.4"
+sha1 = "0.10"
+sha2 = "0.10"
+# HTTPS GET for the opt-in manifest download and the opt-out update check
+# (rustls; no native TLS dependency).
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+# Manifest path-template expansion (<winDocuments>/*.sav style globs).
+glob = "0.3"
+# System tray icon (cross-platform; the GUI only enables it on Windows,
+# like the Python app's tray.available()).
+tray-icon = "0.19"
+
+# GUI (egui/eframe) + native dialogs. Default features off: glow renderer +
+# bundled fonts only, to keep the binary small. Each platform section adds
+# what that platform needs.
+[target.'cfg(windows)'.dependencies]
+winreg = "0.5"
+eframe = { version = "0.28", default-features = false, features = ["default_fonts", "glow"] }
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.28", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+rfd = "0.15"
+
+[profile.release]
+opt-level = "z"       # optimize for binary size
+lto = true            # link-time optimization
+codegen-units = 1     # better optimization, smaller binary
+strip = true          # strip symbols
+panic = "abort"       # no unwinding machinery
