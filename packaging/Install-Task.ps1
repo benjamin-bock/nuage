@@ -2,22 +2,21 @@
 <#
 .SYNOPSIS
     Windows scheduled task "Nuage": runs a sync every 15 min + at logon.
-    Uses the packaged exe if present, otherwise the Python script.
+    Uses the packaged Rust exe (rust\target\release\nuage.exe, dist\Nuage.exe,
+    or a Nuage.exe next to this script).
 #>
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot | Split-Path -Parent
-$Exe  = Join-Path $Root 'dist\Nuage.exe'
-$Py   = Join-Path $Root 'savesync.py'
-
-if (Test-Path $Exe) {
-    $action = New-ScheduledTaskAction -Execute $Exe -Argument '--cli sync'
+$candidates = @(
+    (Join-Path $Root 'rust\target\release\nuage.exe'),
+    (Join-Path $Root 'dist\Nuage.exe'),
+    (Join-Path $PSScriptRoot 'Nuage.exe')
+)
+$Exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $Exe) {
+    throw "Nuage exe not found — build it first: cd rust; cargo build --release --features embed-rclone"
 }
-else {
-    $python = (Get-Command python -ErrorAction SilentlyContinue).Source
-    if (-not $python) { $python = (Get-Command py -ErrorAction SilentlyContinue).Source }
-    if (-not $python) { throw "Python not found in PATH" }
-    $action = New-ScheduledTaskAction -Execute $python -Argument "`"$Py`" --cli sync"
-}
+$action = New-ScheduledTaskAction -Execute $Exe -Argument '--cli sync'
 
 $triggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
     -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration (New-TimeSpan -Days 3650)

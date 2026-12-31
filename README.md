@@ -11,7 +11,7 @@
 
 [![build](https://github.com/benjamin-bock/nuage/actions/workflows/build.yml/badge.svg)](https://github.com/benjamin-bock/nuage/actions/workflows/build.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+[![rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
 
 **Bidirectional sync of your PC game saves to the cloud** (OneDrive, Google Drive, Dropbox, iCloud…),
 so you can continue your progress on another device. Cross-platform desktop app for **Windows, Linux and macOS**.
@@ -23,12 +23,12 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 
 1. **Download** the latest `Nuage-windows-amd64.exe` from [Releases](https://github.com/benjamin-bock/nuage/releases)
    (Linux/macOS: see [Install](#install)).
-2. **Double-click `setup.bat`** from the source folder (or the release zip): pick your cloud
-   (`1) onedrive-local` recommended — no login prompt at all), it scans your games, syncs once,
-   and offers to **launch the app automatically at Windows startup**.
-3. In the app: click **🔄 Sync now**, then play — your saves follow you.
-   Auto-sync starts with the app (pull on open + push ~3 s after each change), so a new
-   PC gets the latest saves immediately.
+2. **Double-click the exe**, open **⚙ Settings** and pick your cloud provider
+   (`onedrive-local` recommended — no login prompt at all) + your cloud root folder.
+3. **Tools → Scan for saves…** → check the detected folders → **Add selected** →
+   **🔄 Sync now**, then play — your saves follow you. Auto-sync starts with the app
+   (pull on open + push ~3 s after each change), so a new PC gets the latest saves
+   immediately. Tick **Launch at startup** in Settings if wanted.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="packaging/diagrams/sync-flow-dark.svg">
@@ -88,11 +88,12 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 - **Cloud providers**: any rclone remote (OneDrive, Google Drive, Dropbox, Mega…), `icloud`,
   or a **local cloud folder** (`onedrive-local`, `gdrive-local`, `dropbox-local`) — no OAuth at all,
   perfect for work/school accounts (see [AADSTS700016 error](#aadsts700016-error-on-onedrive-oauth)).
-- **GUI** (Tkinter, zero extra deps) + full **CLI** for headless/server use.
+- **GUI** (egui, native) + full **CLI** for headless/server use.
 - **Branded logo & app icon** — the Nuage cloud + gamepad logo (above) is used everywhere:
-  window header, title bar, taskbar, system tray and executable. The icon set is generated from
-  the master logos in `packaging/icons/` by `scripts/make_icons.py` and embedded in the release
-  binaries; the full logo also appears in the app's **ℹ About** dialog.
+  window title bar, taskbar, system tray and executable. The icon set lives in
+  `packaging/icons/` (generated from the master logos `logo-only.png` / `logo-complete.png` —
+  the generator script is preserved on the `archive/python-app` branch) and is embedded in
+  the release binaries; the full logo also appears in the app's **ℹ About** dialog.
 - **Close to system tray** (Windows): closing the window minimizes the app to the taskbar's
   background-apps area (^ icon, next to OneDrive/NVIDIA) with the app icon and a live tooltip —
   right-click it for Show / Sync now / Scan for saves… / Auto-sync / Exit.
@@ -115,34 +116,30 @@ No account needed on our side: everything goes to *your own* cloud account. The 
 
 1. Download the latest `Nuage-windows-amd64.exe` from [Releases](https://github.com/benjamin-bock/nuage/releases)
    (or build it yourself, see [Build](#build)).
-2. Double-click **`setup.bat`** in the source folder once: it connects your cloud (choice `1) onedrive-local`
-   recommended — no OAuth), auto-scans your save folders, runs the first sync, asks whether to
-   **launch at Windows startup**, then opens the app (windowless — no console window).
-3. In the app: check the folders, click **🔄 Sync now**. **Auto-sync is already running**
-   (it starts with the app); pick your sync period in **⚙ Settings** if you want something
-   other than the recommended 5 minutes.
+2. Double-click the **exe** (windowless — no console window), open **⚙ Settings** and connect
+   your cloud (provider `onedrive-local` recommended — no OAuth) + cloud root folder.
+3. **Tools → Scan for saves…**, check the detected folders, **Add selected**, then
+   **🔄 Sync now**. **Auto-sync starts with the app**; pick your sync period in **⚙ Settings**
+   if you want something other than the recommended 5 minutes.
 
 ### From source (Windows / Linux / macOS)
 
-Requirements: Python 3.10+ with Tkinter.
-- Windows / macOS: official installer from [python.org](https://www.python.org/downloads/) (Tkinter included).
-- Linux: `sudo apt install python3 python3-tk` (or your distro's equivalent).
+Requirements: a [Rust toolchain](https://rustup.rs/) (stable) — nothing else. rclone is
+downloaded and embedded automatically by the build script (`rust/build.rs`).
 
 ```bash
 git clone https://github.com/benjamin-bock/nuage.git
-cd nuage
-python scripts/fetch_rclone.py      # download the rclone binary for your platform (vendor/)
-python savesync.py                  # launch the GUI
+cd nuage/rust
+cargo build --release --features embed-rclone   # fetches rclone into ../vendor/, embeds it
+./target/release/nuage                          # launch the GUI (nuage.exe on Windows)
 # or CLI:
-python savesync.py --cli init       # pick your provider (e.g. onedrive-local)
-python savesync.py --cli scan --auto
-python savesync.py --cli sync
+./target/release/nuage --cli init               # pick your provider (e.g. onedrive-local)
+./target/release/nuage --cli scan --auto
+./target/release/nuage --cli sync
 ```
 
-Linux/macOS one-liner setup: `sh setup.sh`.
-
-> Windows: if `python` says "run without arguments to install" (Microsoft Store stub),
-> open a **new** terminal (the fixed PATH is at the top of the registry) or use `.\run.ps1`.
+Dev builds (plain `cargo build`) resolve rclone from `vendor/` or `PATH` at runtime instead of
+embedding it. Tests: `cargo test` (they never touch the real config).
 
 ## Usage
 
@@ -179,23 +176,23 @@ instead of quitting (disable with *Minimize to tray on close* in Settings); use 
 ### CLI
 
 ```bash
-python savesync.py --cli init                 # interactive configuration
-python savesync.py --cli scan [--auto]        # detect (and optionally add) save folders
-python savesync.py --cli add "<path>"         # watch a folder manually
-python savesync.py --cli remove "<key>"       # stop watching (--ignore: never suggest again)
-python savesync.py --cli rename "<old>" "<new>" # rename a key (moves the cloud folder too)
-python savesync.py --cli list                 # list watched folders
-python savesync.py --cli sync                 # sync now
-python savesync.py --cli status               # dry-run
-python savesync.py --cli conflicts            # list *.conflictN + divergent saves
-python savesync.py --cli resolve "<key>" <local|cloud>  # pick which side to keep
-python savesync.py --cli quota                # show cloud/disk storage usage
-python savesync.py --cli resync ["<key>"]     # force an initial resync
-python savesync.py --cli clean                # remove false positives
-python savesync.py --cli watch                # continuous auto-sync (+ game detection)
-python savesync.py --cli games                # exe -> folder detection map + running games (read-only)
-python savesync.py --cli game-exe "<key>" [exe...]  # set/clear a folder's game executable(s)
-python savesync.py --cli game-root [--add|--remove "<path>"]  # manage game install folders (scanned for exes)
+nuage --cli init                 # interactive configuration
+nuage --cli scan [--auto]        # detect (and optionally add) save folders
+nuage --cli add "<path>"         # watch a folder manually
+nuage --cli remove "<key>"       # stop watching (--ignore: never suggest again)
+nuage --cli rename "<old>" "<new>" # rename a key (moves the cloud folder too)
+nuage --cli list                 # list watched folders
+nuage --cli sync                 # sync now
+nuage --cli status               # dry-run
+nuage --cli conflicts            # list *.conflictN + divergent saves
+nuage --cli resolve "<key>" <local|cloud>  # pick which side to keep
+nuage --cli quota                # show cloud/disk storage usage
+nuage --cli resync ["<key>"]     # force an initial resync
+nuage --cli clean                # remove false positives
+nuage --cli watch                # continuous auto-sync (+ game detection)
+nuage --cli games                # exe -> folder detection map + running games (read-only)
+nuage --cli game-exe "<key>" [exe...]  # set/clear a folder's game executable(s)
+nuage --cli game-root [--add|--remove "<path>"]  # manage game install folders (scanned for exes)
 ```
 
 ### On the other device
@@ -268,7 +265,7 @@ Config file (JSON):
 | `extra_install_roots` | extra game-install folders to scan for in-install saves (non-Steam games) |
 | `sync_on_start` | run one sync (cloud → PC) when the GUI opens (default `true`) |
 | `auto_sync_on_start` | start auto-sync (watch + periodic sync) when the GUI opens (default `true`) |
-| `autostart` | launch the app at login (default `false`; set via Settings or `setup.bat`) |
+| `autostart` | launch the app at login (default `false`; set via **⚙ Settings** or `nuage --cli autostart on`) |
 | `minimize_to_tray` | close button minimizes to the system tray instead of quitting, Windows only (default `true`) |
 | `start_minimized` | launch straight into the tray icon, no window, Windows only (default `false`; requires `minimize_to_tray`) |
 | `manifest_lookup` | opt-in Ludusavi manifest (MIT) lookup: downloads the save-location database once, then offline (default `false`) |
@@ -282,8 +279,8 @@ Config file (JSON):
 
 ## Automation
 
-- **Launch at startup** (all OS): tick **Launch at startup** in **⚙ Settings**, or answer `Y` to the
-  prompt at the end of `setup.bat`. Windows: shortcut in the Startup folder ·
+- **Launch at startup** (all OS): tick **Launch at startup** in **⚙ Settings**
+  (or `nuage --cli autostart on`). Windows: shortcut in the Startup folder ·
   Linux: `~/.config/autostart/Nuage.desktop` · macOS: Login Items.
   The GUI opens without a console window and syncs once on start.
 - **Windows background sync**: `powershell -File packaging\Install-Task.ps1` → scheduled task syncing every 15 min + at logon.
@@ -320,67 +317,56 @@ and make sure its saves are safe — with no DLL injection and no external servi
 Honest limits: detection happens ~2 s **after** the process starts (Nuage cannot
 intercept the launch itself), so the launch fetch wins the race in practice (games
 usually write saves only after their menu loads) but it is not a guarantee. Tell Nuage
-where your games live **once** — at first-run setup (`setup.bat` / `setup.sh` / `init`
-ask for it), in **⚙ Settings → Game install folders** (📂 **Browse…** button, e.g.
-`C:\Games`), or via `python savesync.py --cli game-root --add "C:\Games"` — and
+where your games live **once** — in **⚙ Settings → Game install folders** (📂 **Browse…** button, e.g.
+`C:\Games`), or via `nuage --cli game-root --add "C:\Games"` — and
 `scan` / `games` will list the exes found there (read-only; the root scan is cached
 5 min because detection polls every 2 s). If auto-detection still misses a game
 (exotic exe name, emulator saves), set it once with **🎮 Game exe…** in the
-GUI or `python savesync.py --cli game-exe "<key>" game.exe`; inspect the current map
-anytime with `python savesync.py --cli games` (read-only). Enable/disable in
+GUI or `nuage --cli game-exe "<key>" game.exe`; inspect the current map
+anytime with `nuage --cli games` (read-only). Enable/disable in
 **⚙ Settings** (*Detect running games*, *Show the game confirmation toast*).
 Game-session syncs use the same `sync_one` engine and safety flags as every other sync.
 
 ## Build (standalone binary)
 
 ```bash
-pip install -r requirements-build.txt   # pyinstaller
-python scripts/fetch_rclone.py --all     # all platforms, or just the current one
-
-# Windows
-pyinstaller --onefile --windowed --name Nuage savesync.py --icon packaging/icons/app.ico --add-data "vendor/windows-amd64/rclone.exe;vendor/windows-amd64" --add-data "packaging/icons;icons"
-# Linux
-pyinstaller --onefile --windowed --name Nuage savesync.py --add-data "vendor/linux-amd64/rclone;vendor/linux-amd64" --add-data "packaging/icons:icons"
-# macOS (arm64)
-pyinstaller --onefile --windowed --name Nuage savesync.py --add-data "vendor/macos-arm64/rclone;vendor/macos-arm64" --add-data "packaging/icons:icons"
+cd rust
+cargo build --release --features embed-rclone
 ```
 
-The binary embeds rclone (extracted at launch) plus the app icons and logos (window, tray,
-executable, About dialog). To rebrand, replace the master logos `packaging/icons/logo-only.png`
-and `packaging/icons/logo-complete.png`, re-run `python scripts/make_icons.py`, then commit the
-regenerated `packaging/icons/` files. GitHub Actions builds all three automatically on every
-push/tag: see [.github/workflows/build.yml](.github/workflows/build.yml).
+`rust/build.rs` downloads the platform rclone from downloads.rclone.org into `vendor/`,
+deflates it (raw DEFLATE) and embeds it into the exe — no Python, no separate fetch step, so
+a fresh clone builds with the single command above. The binary also embeds the app icons and
+logos (window, tray, executable, About dialog). To rebrand, replace the master logos
+`packaging/icons/logo-only.png` and `packaging/icons/logo-complete.png` and regenerate
+`packaging/icons/` (the generator script is preserved on the `archive/python-app` branch).
+GitHub Actions builds Windows/Linux/macOS binaries automatically on every push/tag: see
+[.github/workflows/build.yml](.github/workflows/build.yml).
 
-## Rust rewrite (feature-complete)
+## Built with Rust
 
-`rust/` contains a full Rust port of the app: same config file, same log format, same CLI
-commands, same detection / sync / game-detection behavior, plus an egui GUI with the Windows
-tray icon and game-session toasts. The Python app remains the reference and stays fully usable;
-both versions read and write the same `%APPDATA%\savesync\config.json` and `nuage.log`.
+The app is a native Rust binary (`rust/`): egui GUI with the Windows tray icon and
+game-session toasts, same config file (`%APPDATA%\savesync\config.json`), same log format,
+same CLI commands and same detection / sync / game-detection behavior as the original Python
+app (preserved on the `archive/python-app` branch).
 
 ```bash
 cd rust
 cargo build --release --features embed-rclone   # single exe, rclone embedded (deflated)
 ./target/release/nuage.exe                      # GUI (no args), or:
-./target/release/nuage.exe --cli scan           # CLI — same commands as the Python app
-cargo test                                      # 113 unit tests (never touch the real config)
+./target/release/nuage.exe --cli scan           # CLI
+cargo test                                      # unit tests (never touch the real config)
 ```
 
-- **Single portable exe, ~34 MB** (measured on Windows) vs ~50 MB for the PyInstaller build —
-  and ~29 MB of that is the embedded rclone itself, so the app + GUI + HTTPS stack is only
-  ~5 MB. Release profile is size-optimized (`opt-level="z"`, LTO, `strip`, `panic="abort"`).
-- No Python, no runtime dependencies: rclone is embedded (deflated) and extracted to `%TEMP%`
-  at first run; delete the exe = uninstall.
-- Entry point parity with `savesync.py`: no args (or `gui`) → GUI, `--cli ...` → CLI.
-  Release builds are windowed (no console flash); CLI output works when run from a terminal.
-- Debug builds cannot self-update (the "running from source" equivalent); release builds can,
-  like the packaged Python app.
-
-Known differences: the GUI toolkit is egui instead of Tkinter (same features, slightly
-different native look); the CLI adds an `autostart on|off|status` command used by setup
-scripts. `setup.bat` / `setup.sh` remain the Python app's first-run scripts; for the Rust exe
-the equivalent first run is `nuage.exe --cli init` then `nuage.exe` (or just the GUI's
-Settings dialog — rclone is already embedded, nothing to download).
+- **Single portable exe, ~34 MB** (measured on Windows) vs ~50 MB for the old PyInstaller
+  build — and ~29 MB of that is the embedded rclone itself, so the app + GUI + HTTPS stack is
+  only ~5 MB. Release profile is size-optimized (`opt-level="z"`, LTO, `strip`,
+  `panic="abort"`).
+- No runtime dependencies: rclone is embedded (deflated) and extracted to `%TEMP%` at first
+  run; delete the exe = uninstall.
+- Entry points: no args (or `gui`) → GUI, `--cli ...` → CLI. Release builds are windowed (no
+  console flash); CLI output works when run from a terminal.
+- Debug builds cannot self-update (the "running from source" equivalent); release builds can.
 
 ## FAQ
 
@@ -417,7 +403,7 @@ Settings dialog — rclone is already embedded, nothing to download).
   and the official OneDrive client does the upload. No OAuth. Same idea with `gdrive-local` / `dropbox-local`.
   Alternatives: use Google Drive/Dropbox via rclone (no Azure involved), or register your own Azure AD app
   and set its `client_id`/`client_secret` in `rclone config`.
-- `rclone remote 'onedrive' does not exist` → run `rclone config` once (or `setup.bat`/`setup.sh`).
+- `rclone remote 'onedrive' does not exist` → run `rclone config` once, or pick the provider in **⚙ Settings** (or `nuage --cli init`).
 - Expired cloud token → `rclone config` again to reconnect the remote.
 - Changed cloud account → `resync` to start clean.
 - Don't run syncs on two machines at the same time (bisync holds a 2-min lock on the cloud).
@@ -428,20 +414,15 @@ Settings dialog — rclone is already embedded, nothing to download).
 
 ```
 nuage/
-├── savesync.py              # entry point (GUI by default, --cli for the CLI)
-├── savesync/
-│   ├── core.py              # engine: config, detection, bisync, watcher
-│   ├── cli.py               # CLI commands
-│   └── gui.py               # Tkinter GUI
-├── scripts/fetch_rclone.py  # downloads rclone per platform into vendor/
-├── vendor/                  # bundled rclone binaries (win/linux/mac × amd64/arm64)
-├── packaging/               # Install-Task.ps1, systemd unit, .desktop
-├── .github/workflows/       # CI build
-├── setup.bat / setup.sh     # one-click first-time setup
-├── run.ps1 / run.bat        # launchers from source
-└── rust/                    # Rust rewrite (feature-complete): Cargo project,
-                             # egui GUI + tray, rclone embedded via
-                             # `cargo build --release --features embed-rclone`
+├── rust/                    # the app: Cargo project (egui GUI + tray, CLI, sync engine)
+│   ├── build.rs             # downloads + deflates rclone for --features embed-rclone,
+│   │                        # embeds the Windows exe icon
+│   └── src/                 # main.rs, config.rs, detect.rs, sync.rs, games.rs, watcher.rs,
+│                            # gui.rs + gui_dialogs.rs (egui), updater.rs, manifest.rs, …
+├── vendor/                  # rclone binaries, downloaded by build.rs (gitignored)
+├── packaging/               # icons (embedded via include_bytes!), diagrams, autostart defs
+├── .github/workflows/       # CI: cargo build --release --features embed-rclone per OS
+└── archive/python-app       # (branch) the original Python app, preserved + protected
 ```
 
 ## Contributing

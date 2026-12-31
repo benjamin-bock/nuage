@@ -15,8 +15,8 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Run setup.bat
-        2. Click Scan
+        1. Open Nuage (or run `nuage --cli scan`)
+        2. Click Scan for saves…
         3. ...
     validations:
       required: true

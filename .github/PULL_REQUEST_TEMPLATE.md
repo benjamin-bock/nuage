@@ -11,6 +11,6 @@
 
 ## Checklist
 
-- [ ] Tested locally (`python savesync.py --cli scan` / sync with a `local:` backend)
-- [ ] Code is English, stdlib-only for the app itself
+- [ ] Tested locally (`cargo test`, `nuage --cli scan` / sync with a `local:` backend)
+- [ ] Code is English (see AGENTS.md hard rules)
 - [ ] README updated if needed

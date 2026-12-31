@@ -813,7 +813,6 @@ fn print_usage() {
          \x20 rclone <args...> debug: run the bundled rclone\n\
          \n\
          Planned: none — the CLI is feature-complete; the GUI is the default\n\
-         entry point (no args). The Python app (savesync.py) remains usable.\n\
-         The Python app (savesync.py) remains fully usable meanwhile."
+         entry point (no args)."
     );
 }

@@ -2,9 +2,8 @@
 Type=Application
 Name=Nuage
 Comment=Bidirectional sync of game saves to the cloud
-Exec=/usr/bin/env python3 /opt/nuage/savesync.py gui
-# Adapt Exec= to the real path of the packaged app (or launch the AppImage):
-# Exec=%h/bin/nuage/Nuage
+Exec=%h/bin/nuage/Nuage
+# Adapt Exec= to the real path of the packaged binary.
 Icon=nuage
 Terminal=false
 Categories=Utility;Game;

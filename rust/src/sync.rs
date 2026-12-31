@@ -489,7 +489,7 @@ pub fn check_remote(cfg: &Config, env: &SyncEnv) -> bool {
     log(&format!(
         "ERROR: rclone remote '{remote}' does not exist yet in rclone.conf."
     ));
-    log("  Connect your cloud account ONCE: run setup.bat (or setup.sh)");
+    log("  Connect your cloud account ONCE: open Settings in the GUI (or run: nuage --cli init)");
     log(&format!("  (or: rclone config  -> 'n' -> name it '{remote}')"));
     log("  then run sync again.");
     false
