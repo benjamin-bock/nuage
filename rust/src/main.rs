@@ -153,6 +153,7 @@ fn cli_dispatch(args: &[String]) -> ExitCode {
         Some("check-update") => cmd_check_update(),
         Some("autostart") => cmd_autostart(&args[1..]),
         Some("rclone") => cmd_rclone(&args[1..]),
+        Some("open") => cmd_open(&args[1..]),
         _ => {
             print_usage();
             ExitCode::from(2)
@@ -181,6 +182,33 @@ fn cmd_list() -> ExitCode {
         println!("  [{}] ({}) {}", f.key, state, f.path);
     }
     ExitCode::SUCCESS
+}
+
+/// Open a watched folder in the OS file manager (fire-and-forget).
+fn cmd_open(args: &[String]) -> ExitCode {
+    let Some(key) = args.first() else {
+        eprintln!("usage: nuage --cli open <key>");
+        return ExitCode::FAILURE;
+    };
+    let cfg = config::load_config();
+    let Some(f) = cfg
+        .folders
+        .iter()
+        .find(|f| f.key == *key && !f.path.is_empty())
+    else {
+        eprintln!("No watched folder with key '{key}' (see: nuage --cli list).");
+        return ExitCode::FAILURE;
+    };
+    match util::open_path(std::path::Path::new(&f.path)) {
+        Ok(()) => {
+            println!("Opened [{}] {} in the file manager.", f.key, f.path);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Could not open {}: {e}", f.path);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Read-only summary of the game exes found in the configured game roots
@@ -796,6 +824,7 @@ fn print_usage() {
          Commands implemented so far:\n\
          \x20 version          print the version\n\
          \x20 list             list watched folders (read-only)\n\
+         \x20 open <key>       open the watched folder in the file manager\n\
          \x20 init             interactive first-run configuration\n\
          \x20 scan [--auto]    detect save folders (read-only; --auto adds them)\n\
          \x20 games            show the exe -> folder detection map (read-only)\n\

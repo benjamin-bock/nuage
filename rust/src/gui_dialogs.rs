@@ -10,8 +10,8 @@ use crate::config::FolderEntry;
 use crate::games;
 use crate::gui::{
     debounce_label, debounce_seconds, fmt_duration, fmt_mtime, fmt_size, open_url, pick_folder,
-    period_label, readonly_values, toast_viewport_id, GuiApp, LogTag, COMPARE_CHOICES,
-    CONFLICT_CHOICES, DEBOUNCE_CHOICES_SEC, PROVIDER_CHOICES, SYNC_PERIODS_MIN,
+    period_label, readonly_values, settings_viewport_id, toast_viewport_id, GuiApp, LogTag,
+    COMPARE_CHOICES, CONFLICT_CHOICES, DEBOUNCE_CHOICES_SEC, PROVIDER_CHOICES, SYNC_PERIODS_MIN,
 };
 
 impl GuiApp {
@@ -36,20 +36,92 @@ impl GuiApp {
         let Some(mut st) = self.settings.take() else {
             return;
         };
-        let mut open = true;
+        let mut confirm = self.settings_confirm_discard;
         let mut save_clicked = false;
         let mut cancel_clicked = false;
+        let mut discard_clicked = false;
+        let mut keep_editing_clicked = false;
         let mut browse_local_clicked = false;
         let mut browse_root_clicked = false;
         let cfg_interval_sec = self.cfg.interval_sec;
+        let cfg_snapshot = self.cfg.clone();
         let settings_error = self.settings_error.clone();
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
+        let id = settings_viewport_id();
+        // Separate OS window (not an in-window egui::Window): the dialog
+        // keeps its own size no matter how small the main window is, so the
+        // Save/Cancel buttons are always reachable. Centered over the main
+        // window.
+        let main_rect = ctx.input(|i| i.viewport().outer_rect);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("Settings — Nuage")
+            .with_inner_size([780.0, 700.0])
+            .with_min_inner_size([620.0, 480.0])
+            .with_resizable(true);
+        if let Some(r) = main_rect {
+            let c = r.center();
+            builder = builder.with_position(egui::pos2(
+                (c.x - 390.0).max(0.0),
+                (c.y - 350.0).max(0.0),
+            ));
+        }
+        ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            // Route the OS close button (X) through the same unsaved-changes
+            // guard as the Cancel button.
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                cancel_clicked = true;
+            }
+            // Bottom bar first: the error + Save/Cancel buttons are always
+            // visible whatever the window size (the form scrolls above them).
+            egui::TopBottomPanel::bottom("settings_bottom").show(ctx, |ui| {
+                ui.add_space(4.0);
+                if let Some(err) = &settings_error {
+                    ui.label(
+                        egui::RichText::new(err).color(egui::Color32::from_rgb(0xcc, 0x33, 0x33)),
+                    );
+                }
+                if !confirm {
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            save_clicked = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+            });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if confirm {
+                    // unsaved-changes guard — always visible above the form
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(0x45, 0x28, 0x2e))
+                        .rounding(egui::Rounding::same(8.0))
+                        .inner_margin(egui::Margin::same(10.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("You have unsaved changes.")
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(0xf3, 0x8b, 0xa8)),
+                            );
+                            ui.label("Save them before closing this window?");
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Save").clicked() {
+                                    save_clicked = true;
+                                }
+                                if ui.button("Don't save").clicked() {
+                                    discard_clicked = true;
+                                }
+                                if ui.button("Keep editing").clicked() {
+                                    keep_editing_clicked = true;
+                                }
+                            });
+                        });
+                    ui.add_space(8.0);
+                }
                 egui::ScrollArea::vertical()
-                    .max_height(560.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Grid::new("settings_grid")
@@ -277,21 +349,8 @@ impl GuiApp {
                                 .small(),
                         );
                     });
-                ui.add_space(8.0);
-                if let Some(err) = &settings_error {
-                    ui.label(
-                        egui::RichText::new(err).color(egui::Color32::from_rgb(0xcc, 0x33, 0x33)),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        save_clicked = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel_clicked = true;
-                    }
-                });
             });
+        });
         // native folder pickers run outside the render closures
         if browse_local_clicked {
             if let Some(d) = pick_folder("Choose the local cloud folder") {
@@ -308,15 +367,38 @@ impl GuiApp {
                 st.game_roots = roots.join("; ");
             }
         }
+        if keep_editing_clicked {
+            confirm = false;
+        }
         if save_clicked {
+            self.settings_confirm_discard = false;
             self.settings = Some(st);
             self.save_settings();
+            if self.settings.is_none() {
+                // saved successfully — close the settings window
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Close);
+            }
             return;
         }
-        if cancel_clicked || !open {
+        if discard_clicked {
+            self.settings = None;
             self.settings_error = None;
+            self.settings_confirm_discard = false;
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Close);
             return;
         }
+        if cancel_clicked && !confirm {
+            if st.is_dirty(&cfg_snapshot) {
+                // unsaved changes: show the guard banner instead of closing
+                confirm = true;
+            } else {
+                self.settings = None;
+                self.settings_error = None;
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Close);
+                return;
+            }
+        }
+        self.settings_confirm_discard = confirm;
         self.settings = Some(st);
     }
 
@@ -340,6 +422,21 @@ impl GuiApp {
                     "{} folder(s) detected — check the ones to watch:",
                     results.len()
                 ));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Select all").clicked() {
+                        for c in checked.iter_mut() {
+                            *c = true;
+                        }
+                    }
+                    if ui.button("Select none").clicked() {
+                        for c in checked.iter_mut() {
+                            *c = false;
+                        }
+                    }
+                    let n_sel = checked.iter().filter(|c| **c).count();
+                    ui.label(egui::RichText::new(format!("{n_sel} selected")).weak());
+                });
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
@@ -436,7 +533,12 @@ impl GuiApp {
                         .weak()
                         .small(),
                 );
-                ui.add(egui::TextEdit::singleline(&mut buf).desired_width(280.0));
+                let resp =
+                    ui.add(egui::TextEdit::singleline(&mut buf).desired_width(280.0));
+                // Enter confirms, like the Rename button
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    rename_clicked = true;
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("Rename").clicked() {
@@ -574,6 +676,21 @@ impl GuiApp {
                     ui.add_space(6.0);
                     ui.label("Free & open source — MIT License");
                     ui.hyperlink("https://github.com/benjamin-bock/nuage");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Open log file").clicked() {
+                            if let Err(e) = crate::util::open_path(&crate::log::log_path()) {
+                                self.error_popup =
+                                    Some(format!("Could not open the log file: {e}"));
+                            }
+                        }
+                        if ui.small_button("Open config folder").clicked() {
+                            if let Err(e) = crate::util::open_path(&crate::config::config_dir()) {
+                                self.error_popup =
+                                    Some(format!("Could not open the config folder: {e}"));
+                            }
+                        }
+                    });
                     ui.add_space(8.0);
                     if ui.button("OK").clicked() {
                         ok_clicked = true;
@@ -903,37 +1020,76 @@ impl GuiApp {
             return;
         };
         let id = toast_viewport_id();
+        const W: f32 = 380.0;
+        const H: f32 = 96.0;
         let monitor = ctx.input(|i| i.viewport().monitor_size);
         let mut builder = egui::ViewportBuilder::default()
             .with_title("Nuage")
             .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top()
-            .with_inner_size([340.0, 96.0]);
+            .with_inner_size([W, H]);
         if let Some(m) = monitor {
-            builder = builder.with_position(egui::pos2((m.x - 340.0 - 24.0).max(0.0), 48.0));
+            builder = builder.with_position(egui::pos2((m.x - W - 24.0).max(0.0), 40.0));
         }
-        let bg = egui::Color32::from_rgb(0x1e, 0x1e, 0x2e);
+        let accent = t.kind.color();
+        let text_color = egui::Color32::from_rgb(0xcd, 0xd6, 0xf4);
         let clicked = ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            // Opaque card filling the whole window: eframe 0.28 cannot do
+            // per-viewport transparency reliably (the GL config is shared
+            // with the main window and the clear color is global), so the
+            // card IS the window — dark background, full-height severity
+            // accent bar on the left edge, Nuage logo, title + message,
+            // vertically centered. No emoji anywhere (bundled fonts can
+            // render them as tofu boxes — the reported "artifacts").
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::none()
-                        .fill(bg)
-                        .inner_margin(egui::Margin::same(14.0)),
+                        .fill(egui::Color32::from_rgb(0x1e, 0x1e, 0x2e))
+                        .inner_margin(egui::Margin::same(0.0)),
                 )
                 .show(ctx, |ui| {
-                    ui.label(
-                        egui::RichText::new(&t.title)
-                            .color(egui::Color32::from_rgb(0x89, 0xdc, 0xeb))
-                            .strong(),
-                    );
-                    ui.add_space(5.0);
-                    let col = if t.ok {
-                        egui::Color32::from_rgb(0xa6, 0xe3, 0xa1)
-                    } else {
-                        egui::Color32::from_rgb(0xf3, 0x8b, 0xa8)
-                    };
-                    ui.add(egui::Label::new(egui::RichText::new(&t.text).color(col)).wrap());
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        // full-height accent bar on the left edge
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(4.0, ui.available_height()),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, egui::Rounding::same(0.0), accent);
+                        ui.add_space(12.0);
+                        // Nuage logo (image loaders are installed in run())
+                        ui.add(
+                            egui::Image::new(egui::include_image!(
+                                "../../packaging/icons/app-64.png"
+                            ))
+                            .fit_to_exact_size(egui::vec2(40.0, 40.0)),
+                        );
+                        ui.add_space(10.0);
+                        let text_w = W - 4.0 - 12.0 - 40.0 - 10.0 - 14.0;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(text_w, 60.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new(&t.title)
+                                        .strong()
+                                        .size(14.0)
+                                        .color(text_color),
+                                );
+                                ui.add_space(3.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&t.text)
+                                            .size(12.0)
+                                            .color(accent),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
+                        ui.add_space(14.0);
+                    });
                 })
                 .response
                 .clicked()
