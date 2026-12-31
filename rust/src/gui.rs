@@ -1381,29 +1381,8 @@ impl GuiApp {
     }
 
     fn ui_central(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        let mut about_clicked = false;
-        ui.horizontal(|ui| {
-            about_clicked = ui
-                .add(
-                    egui::Image::new(egui::include_image!(
-                        "../../packaging/icons/app-48.png"
-                    ))
-                    .max_size(egui::vec2(32.0, 32.0)),
-                )
-                .on_hover_text("About Nuage")
-                .clicked();
-            ui.label(egui::RichText::new("Nuage").strong().size(18.0));
-            ui.label(
-                egui::RichText::new(
-                    "  Cloud Save Sync — bidirectional game-save sync to your own cloud",
-                )
-                .weak(),
-            );
-        });
-        if about_clicked {
-            self.show_about = true;
-        }
+        // No header row: the window title bar already says "Nuage", and the
+        // logo + subtitle only took vertical space (user request).
         ui.add_space(4.0);
         ui.label(egui::RichText::new("📁 Watched folders").strong());
 
@@ -1425,8 +1404,14 @@ impl GuiApp {
                         for f in folders.iter().filter(|f| !f.path.is_empty()) {
                             let sel = selected.as_deref() == Some(f.key.as_str());
                             let state = if f.resynced { "synced" } else { "resync" };
-                            let r1 = ui.selectable_label(sel, &f.key);
-                            let r2 = ui.selectable_label(sel, &f.path);
+                            // Ellipsize long keys/paths so the State column
+                            // stays visible; full text on hover.
+                            let r1 = ui
+                                .selectable_label(sel, ellipsize(&f.key, 30))
+                                .on_hover_text(&f.key);
+                            let r2 = ui
+                                .selectable_label(sel, ellipsize(&f.path, 72))
+                                .on_hover_text(&f.path);
                             let r3 = ui.selectable_label(sel, state);
                             if r1.clicked() || r2.clicked() || r3.clicked() {
                                 clicked_key = Some(f.key.clone());
@@ -1554,6 +1539,16 @@ pub(crate) fn fmt_duration(seconds: f64) -> String {
     }
 }
 
+/// Shorten a string to `max_chars` characters with a trailing ellipsis,
+/// so table columns stay within the window (full text on hover).
+pub(crate) fn ellipsize(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let kept: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
 // ---------------------------------------------------- eframe glue ----
 
 impl eframe::App for GuiApp {
@@ -1624,7 +1619,13 @@ pub fn run() -> Result<(), String> {
     eframe::run_native(
         "Nuage",
         options,
-        Box::new(move |_cc| Ok(Box::new(GuiApp::new(cfg)) as Box<dyn eframe::App>)),
+        Box::new(move |cc| {
+            // egui 0.28 does not decode images by itself: without these
+            // loaders, runtime images (About dialog logo) render as a red
+            // warning placeholder.
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            Ok(Box::new(GuiApp::new(cfg)) as Box<dyn eframe::App>)
+        }),
     )
     .map_err(|e| e.to_string())
 }
@@ -1698,5 +1699,57 @@ mod tests {
         assert_eq!(fmt_duration(7200.0), "2h");
         assert_eq!(fmt_duration(172800.0), "2d");
         assert_eq!(fmt_mtime(0.0), "unknown");
+    }
+
+    #[test]
+    fn ellipsize_shortens_long_strings() {
+        assert_eq!(ellipsize("short", 10), "short");
+        assert_eq!(ellipsize("exactement10", 12), "exactement10");
+        let long = "C:\\Users\\bbock\\AppData\\LocalLow\\Team Cherry\\Hollow Knight Silksong";
+        let out = ellipsize(long, 20);
+        assert_eq!(out.chars().count(), 20);
+        assert!(out.ends_with('…'));
+        assert!(long.starts_with(&out[..out.len() - '…'.len_utf8()]));
+        assert_eq!(ellipsize("", 5), "");
+    }
+
+    #[test]
+    fn image_loading_requires_installed_loaders() {
+        // Without egui_extras::install_image_loaders, runtime images fail to
+        // load — egui then renders its red warning placeholder (the bug
+        // reported in the header before the loaders were installed).
+        let ctx = egui::Context::default();
+        let uri = "bytes://test-logo-without-loaders.png";
+        ctx.include_bytes(
+            uri,
+            egui::load::Bytes::Static(include_bytes!(
+                "../../packaging/icons/logo-complete-small.png"
+            )),
+        );
+        assert!(ctx
+            .try_load_image(uri, egui::load::SizeHint::default())
+            .is_err());
+    }
+
+    #[test]
+    fn about_logo_decodes_with_installed_loaders() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let uri = "bytes://test-logo-with-loaders.png";
+        ctx.include_bytes(
+            uri,
+            egui::load::Bytes::Static(include_bytes!(
+                "../../packaging/icons/logo-complete-small.png"
+            )),
+        );
+        let result = ctx
+            .try_load_image(uri, egui::load::SizeHint::default())
+            .expect("logo must decode once the image loaders are installed");
+        match result {
+            egui::load::ImagePoll::Ready { image } => {
+                assert!(image.size[0] > 0 && image.size[1] > 0);
+            }
+            egui::load::ImagePoll::Pending { .. } => panic!("logo still pending"),
+        }
     }
 }
