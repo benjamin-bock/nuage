@@ -71,6 +71,27 @@ impl GuiApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 cancel_clicked = true;
             }
+            // Bottom bar first: the error + Save/Cancel buttons are always
+            // visible whatever the window size (the form scrolls above them).
+            egui::TopBottomPanel::bottom("settings_bottom").show(ctx, |ui| {
+                ui.add_space(4.0);
+                if let Some(err) = &settings_error {
+                    ui.label(
+                        egui::RichText::new(err).color(egui::Color32::from_rgb(0xcc, 0x33, 0x33)),
+                    );
+                }
+                if !confirm {
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            save_clicked = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+            });
             egui::CentralPanel::default().show(ctx, |ui| {
                 if confirm {
                     // unsaved-changes guard — always visible above the form
@@ -325,22 +346,6 @@ impl GuiApp {
                                 .small(),
                         );
                     });
-                ui.add_space(8.0);
-                if let Some(err) = &settings_error {
-                    ui.label(
-                        egui::RichText::new(err).color(egui::Color32::from_rgb(0xcc, 0x33, 0x33)),
-                    );
-                }
-                if !confirm {
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() {
-                            save_clicked = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel_clicked = true;
-                        }
-                    });
-                }
             });
         });
         // native folder pickers run outside the render closures
@@ -998,81 +1003,75 @@ impl GuiApp {
         };
         let id = toast_viewport_id();
         const W: f32 = 380.0;
-        const H: f32 = 104.0;
+        const H: f32 = 96.0;
         let monitor = ctx.input(|i| i.viewport().monitor_size);
         let mut builder = egui::ViewportBuilder::default()
             .with_title("Nuage")
             .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top()
-            // Transparent viewport: the card below draws its own rounded
-            // corners + soft shadow, so the OS window shows no hard
-            // rectangular edges (the artifacts of the old opaque toast).
-            .with_transparent(true)
             .with_inner_size([W, H]);
         if let Some(m) = monitor {
-            builder = builder.with_position(egui::pos2((m.x - W - 28.0).max(0.0), 40.0));
+            builder = builder.with_position(egui::pos2((m.x - W - 24.0).max(0.0), 40.0));
         }
         let accent = t.kind.color();
         let text_color = egui::Color32::from_rgb(0xcd, 0xd6, 0xf4);
         let clicked = ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            // Opaque card filling the whole window: eframe 0.28 cannot do
+            // per-viewport transparency reliably (the GL config is shared
+            // with the main window and the clear color is global), so the
+            // card IS the window — dark background, full-height severity
+            // accent bar on the left edge, Nuage logo, title + message,
+            // vertically centered. No emoji anywhere (bundled fonts can
+            // render them as tofu boxes — the reported "artifacts").
             egui::CentralPanel::default()
-                .frame(egui::Frame::none().inner_margin(egui::Margin::same(10.0)))
-                .show(ctx, |ui| {
-                    // floating card: rounded corners + soft shadow, drawn on
-                    // the transparent viewport
+                .frame(
                     egui::Frame::none()
                         .fill(egui::Color32::from_rgb(0x1e, 0x1e, 0x2e))
-                        .rounding(egui::Rounding::same(12.0))
-                        .inner_margin(egui::Margin::same(12.0))
-                        .shadow(egui::epaint::Shadow {
-                            offset: egui::vec2(0.0, 3.0),
-                            blur: 14.0,
-                            spread: 0.0,
-                            color: egui::Color32::from_black_alpha(110),
-                        })
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                // Nuage logo (image loaders are installed in run())
+                        .inner_margin(egui::Margin::same(0.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        // full-height accent bar on the left edge
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(4.0, ui.available_height()),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, egui::Rounding::same(0.0), accent);
+                        ui.add_space(12.0);
+                        // Nuage logo (image loaders are installed in run())
+                        ui.add(
+                            egui::Image::new(egui::include_image!(
+                                "../../packaging/icons/app-64.png"
+                            ))
+                            .fit_to_exact_size(egui::vec2(40.0, 40.0)),
+                        );
+                        ui.add_space(10.0);
+                        let text_w = W - 4.0 - 12.0 - 40.0 - 10.0 - 14.0;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(text_w, 60.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new(&t.title)
+                                        .strong()
+                                        .size(14.0)
+                                        .color(text_color),
+                                );
+                                ui.add_space(3.0);
                                 ui.add(
-                                    egui::Image::new(egui::include_image!(
-                                        "../../packaging/icons/app-64.png"
-                                    ))
-                                    .fit_to_exact_size(egui::vec2(44.0, 44.0)),
+                                    egui::Label::new(
+                                        egui::RichText::new(&t.text)
+                                            .size(12.0)
+                                            .color(accent),
+                                    )
+                                    .wrap(),
                                 );
-                                ui.add_space(10.0);
-                                // severity accent bar
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(4.0, 44.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter()
-                                    .rect_filled(rect, egui::Rounding::same(2.0), accent);
-                                ui.add_space(10.0);
-                                let text_w = W - 20.0 - 24.0 - 44.0 - 10.0 - 4.0 - 10.0;
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(text_w, 60.0),
-                                    egui::Layout::top_down(egui::Align::LEFT),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(&t.title)
-                                                .strong()
-                                                .size(14.0)
-                                                .color(text_color),
-                                        );
-                                        ui.add_space(3.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&t.text)
-                                                    .size(12.0)
-                                                    .color(accent),
-                                            )
-                                            .wrap(),
-                                        );
-                                    },
-                                );
-                            });
-                        });
+                            },
+                        );
+                        ui.add_space(14.0);
+                    });
                 })
                 .response
                 .clicked()

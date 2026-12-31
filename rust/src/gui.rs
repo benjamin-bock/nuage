@@ -482,9 +482,9 @@ impl GuiApp {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 UiMsg::Log(m, tag) => self.push_log(&m, tag),
-                UiMsg::Toast(stage, game, _key) => {
+                UiMsg::Toast(stage, game, key) => {
                     if self.cfg.game_toast {
-                        self.show_toast(&stage, &game);
+                        self.show_toast(&stage, &game, &key);
                     }
                 }
                 UiMsg::UpdateAvailable(info) => self.on_update_available(info, ctx),
@@ -1044,7 +1044,7 @@ impl GuiApp {
         }
     }
 
-    pub(crate) fn show_toast(&mut self, stage: &str, game: &str) {
+    pub(crate) fn show_toast(&mut self, stage: &str, game: &str, key: &str) {
         // No emoji here on purpose: the toast carries the Nuage logo and a
         // colored accent bar, and emoji glyphs are not guaranteed to exist
         // in egui's bundled fonts (they used to render as tofu boxes).
@@ -1066,8 +1066,12 @@ impl GuiApp {
             "exit_err" => ("Exit sync failed (see log).", ToastKind::Err),
             other => (other, ToastKind::Info),
         };
+        // The folder key is the user-facing game name ("Hollow Knight
+        // Silksong"); the path's last component is often an appid folder
+        // ("save001"), so prefer the key for the toast title.
+        let title = if key.is_empty() { game } else { key };
         self.toast = Some(ToastState {
-            title: game.to_string(),
+            title: title.to_string(),
             text: text.to_string(),
             kind,
             shown_at: Instant::now(),
@@ -1646,10 +1650,17 @@ impl eframe::App for GuiApp {
         }
         // dev/testing hook: NUAGE_DEV_SETTINGS=1 auto-opens the settings
         // window on the first frame (used by the GUI smoke tests; inert
-        // unless the env var is set).
+        // unless the env var is set). The value "dirty" also flags unsaved
+        // changes so the guard banner is visible in the smoke tests.
         if !self.dev_settings_opened && std::env::var_os("NUAGE_DEV_SETTINGS").is_some() {
             self.dev_settings_opened = true;
             self.open_settings();
+            if std::env::var("NUAGE_DEV_SETTINGS").as_deref() == Ok("dirty") {
+                if let Some(st) = self.settings.as_mut() {
+                    st.remote_dir.push('x');
+                }
+                self.settings_confirm_discard = true;
+            }
         }
         self.check_toast_timeout(ctx);
 
