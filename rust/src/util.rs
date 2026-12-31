@@ -33,14 +33,21 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Run a child process capturing stdout, with a timeout. On Windows the
-/// child is spawned WITHOUT a console window (CREATE_NO_WINDOW), per the
-/// project's "no visible child processes" rule.
-pub(crate) fn run_capture(
+/// Result of a captured child process.
+pub(crate) struct CaptureOut {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Run a child process capturing stdout/stderr and the exit code, with a
+/// timeout. On Windows the child is spawned WITHOUT a console window
+/// (CREATE_NO_WINDOW), per the project's "no visible child processes" rule.
+pub(crate) fn run_capture_full(
     program: &str,
     args: &[&str],
     timeout_secs: u64,
-) -> std::io::Result<String> {
+) -> io::Result<CaptureOut> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -63,8 +70,8 @@ pub(crate) fn run_capture(
                 if start.elapsed() > timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
                         format!("{program} timed out"),
                     ));
                 }
@@ -77,5 +84,20 @@ pub(crate) fn run_capture(
         }
     }
     let out = child.wait_with_output()?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(CaptureOut {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+/// Run a child process capturing stdout, with a timeout. On Windows the
+/// child is spawned WITHOUT a console window (CREATE_NO_WINDOW), per the
+/// project's "no visible child processes" rule.
+pub(crate) fn run_capture(
+    program: &str,
+    args: &[&str],
+    timeout_secs: u64,
+) -> io::Result<String> {
+    Ok(run_capture_full(program, args, timeout_secs)?.stdout)
 }

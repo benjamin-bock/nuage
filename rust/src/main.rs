@@ -6,6 +6,7 @@
 //! Everything else lands phase by phase; the Python app remains the
 //! reference and stays fully usable until parity is reached.
 
+mod autostart;
 mod config;
 mod detect;
 mod divergence;
