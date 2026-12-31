@@ -59,10 +59,16 @@ pub fn key_for(path: &Path, root: Option<&Path>, cfg: &Config) -> String {
             &root_owned
         }
     };
-    let rel = path
-        .strip_prefix(root)
+    // Normalize separators before relativizing so the same logical path yields
+    // the same key on every OS (Windows-style paths reach Linux via Wine/Proton
+    // prefixes or shared configs). Mirrors the Python key_for().
+    let norm = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let path_n = PathBuf::from(norm(path));
+    let root_n = PathBuf::from(norm(root));
+    let rel = path_n
+        .strip_prefix(&root_n)
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| path.to_string_lossy().to_string());
+        .unwrap_or_else(|_| path_n.to_string_lossy().to_string());
     let mut key = sanitize_key(&rel);
     if key.chars().count() > MAX_KEY_LEN {
         use sha1::Digest;
@@ -257,10 +263,15 @@ pub fn set_game_exe(key: &str, exes: &[String], cfg: &mut Config, ctx: &Ctx) -> 
     };
     let mut cleaned: Vec<String> = Vec::new();
     for exe in exes {
-        let name = Path::new(exe.trim().trim_matches('"'))
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
+        // Separator-agnostic basename (see norm_exe): Windows-style paths must
+        // not keep their whole string on Linux. Mirrors Python _exe_basename.
+        let trimmed = exe.trim().trim_matches('"');
+        let name = trimmed
+            .trim_end_matches(|c| c == '/' || c == '\\')
+            .rsplit(|c| c == '/' || c == '\\')
+            .next()
+            .unwrap_or(trimmed)
+            .to_string();
         if !name.is_empty() && !cleaned.iter().any(|e| e.to_lowercase() == name.to_lowercase()) {
             cleaned.push(name);
         }
@@ -487,6 +498,10 @@ mod tests {
         let root = Path::new("C:/Games");
         // invalid chars become '_'
         let key = key_for(Path::new("C:/Games/Terraria/saves"), Some(root), &cfg);
+        assert_eq!(key, "Terraria_saves");
+        // Windows-style separators give the same key on any OS (Wine/Proton
+        // paths on Linux, configs shared between machines)
+        let key = key_for(Path::new("C:\\Games\\Terraria\\saves"), Some(root), &cfg);
         assert_eq!(key, "Terraria_saves");
         // long keys: readable prefix + '_' + 8 hex chars, <= MAX_KEY_LEN
         let long_name = "a".repeat(60);

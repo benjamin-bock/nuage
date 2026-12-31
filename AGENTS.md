@@ -194,6 +194,21 @@ cargo build --release --features embed-rclone # release exe, rclone embedded
 - CLI parity with the Python app can be checked from the `archive/python-app`
   branch (`py savesync.py --cli <cmd>` vs `nuage --cli <cmd>`, diff modulo CRLF).
 
+Test environment notes (learned on a fresh Ubuntu machine):
+
+- `cargo test` / release builds on Linux need the system dev packages listed
+  in README ("Build" section): `pkg-config`, `libgtk-3-dev`,
+  `libayatana-appindicator3-dev`, `libwayland-dev`, `libxkbcommon-dev`.
+- A recent rclone is required: old system rclone versions (e.g. 1.60) reject the
+  bisync flags the app passes (`--compare`, `--resilient`, `--recover`,
+  `--max-lock`, `--conflict-resolve`). Release builds embed a current rclone;
+  dev builds resolving rclone from `PATH` need a recent one installed.
+- Path handling must stay separator-agnostic: Windows-style paths reach Linux
+  via Wine/Proton prefixes, Heroic and configs shared between machines.
+  `key_for`, `_norm_exe` and `set_game_exe` normalize separators for this
+  reason — keep it that way (folder keys and exe names must match across
+  machines).
+
 ## Style & workflow
 
 - Conventional Commits: `feat(scanner): …`, `fix(gui): …`, `docs: …`.

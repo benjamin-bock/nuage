@@ -358,6 +358,15 @@ cargo build --release --features embed-rclone   # single exe, rclone embedded (d
 cargo test                                      # unit tests (never touch the real config)
 ```
 
+On Linux the build additionally needs the GTK / appindicator development packages
+(native dialogs via `rfd`, tray icon via `tray-icon`, winit's wayland/x11 backends):
+
+```bash
+sudo apt install pkg-config libgtk-3-dev libayatana-appindicator3-dev libwayland-dev libxkbcommon-dev
+```
+
+The binary is named `nuage` (not `nuage.exe`) on Linux/macOS: `./target/release/nuage --cli scan`.
+
 - **Single portable exe, ~34 MB** (measured on Windows) vs ~50 MB for the old PyInstaller
   build — and ~29 MB of that is the embedded rclone itself, so the app + GUI + HTTPS stack is
   only ~5 MB. Release profile is size-optimized (`opt-level="z"`, LTO, `strip`,
