@@ -365,6 +365,17 @@ class KeyForTests(unittest.TestCase):
         k = core.key_for("C:\\root\\Game\\Saves", root="C:\\root")
         self.assertEqual(k, "Game_Saves")
 
+    def test_keys_are_os_independent(self):
+        # Same logical path -> same key on every OS, whatever the separator
+        # style (Windows-style paths reach Linux via Wine/Proton prefixes and
+        # configs shared between machines).
+        self.assertEqual(core.key_for("C:/root/Game/Saves", root="C:/root"), "Game_Saves")
+        self.assertEqual(core.key_for("C:\\root\\Game\\Saves", root="C:/root"), "Game_Saves")
+        self.assertEqual(
+            core.key_for("/home/u/.config/Game/Saves", root="/home/u/.config"),
+            "Game_Saves",
+        )
+
 
 class RenameFolderTests(unittest.TestCase):
     def setUp(self):

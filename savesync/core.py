@@ -1528,7 +1528,12 @@ def key_for(path: str | Path, root: str | Path | None = None) -> str:
             (r for r in candidates if str(path).lower().startswith(str(r).lower())),
             path.parent,
         )
-    rel = os.path.relpath(str(path), str(root))
+    # Normalize separators before relativizing: os.path.relpath is OS-dependent
+    # (posixpath treats '\\' as a plain character), which mangled Windows-style
+    # paths on Linux/macOS (Wine/Proton prefixes, configs shared between
+    # machines) into keys like ".._C__root_Game_Saves". With forward slashes
+    # the same logical path yields the same key on every OS.
+    rel = os.path.relpath(str(path).replace("\\", "/"), str(root).replace("\\", "/"))
     key = re.sub(r'[\\/:*?"<>|]', "_", rel)
     if len(key) > MAX_KEY_LEN:
         # readable prefix + hash of the full key: short, unique, filesystem-safe
