@@ -15,6 +15,11 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # NOTE: the "main branch protection" ruleset requires these exact
+      # matrix job names as status checks (build (windows-latest, ...),
+      # build (ubuntu-latest, ...), build (macos-latest, ...)). If you rename
+      # a matrix entry (os/target/ext/asset), update the ruleset's
+      # required_status_checks to match or PRs will no longer be mergeable.
       matrix:
         include:
           - os: windows-latest
