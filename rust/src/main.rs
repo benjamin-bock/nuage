@@ -1,4 +1,11 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Nuage — Rust rewrite. Entry point and CLI dispatch.
+//!
+//! Entry point parity with savesync.py: no args (or `gui`) launches the
+//! egui GUI; `--cli ...` runs the CLI; any other args are passed to the
+//! CLI. Release builds are windowed (no console), like the PyInstaller
+//! `--windowed` Python exe.
 //!
 //! Implemented so far: `version`, `list`, `scan`, `games`, `sync`, `watch`,
 //! `add`, `remove`, `rename`, `clean`, `game-exe`, `game-root`, `status`,
@@ -12,6 +19,8 @@ mod detect;
 mod divergence;
 mod folders;
 mod games;
+mod gui;
+mod gui_dialogs;
 mod http;
 mod log;
 mod manifest;
@@ -29,6 +38,29 @@ fn main() -> ExitCode {
     // builds, like the Python app running from source).
     let _ = updater::write_boot_marker();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Entry point parity with savesync.py: no args (or `gui`) -> GUI,
+    // `--cli ...` -> CLI, anything else -> CLI with those args.
+    match args.first().map(String::as_str) {
+        None => return run_gui(),
+        Some("gui") => return run_gui(),
+        Some("--cli") => return cli_dispatch(&args[1..]),
+        _ => {}
+    }
+    cli_dispatch(&args)
+}
+
+fn run_gui() -> ExitCode {
+    match gui::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("GUI failed to start: {e}");
+            log::app_log(&format!("GUI failed to start: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cli_dispatch(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("version") | Some("--version") | Some("-V") => {
             println!("nuage {} (Rust rewrite)", env!("CARGO_PKG_VERSION"));

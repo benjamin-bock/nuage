@@ -28,9 +28,21 @@ sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 # Manifest path-template expansion (<winDocuments>/*.sav style globs).
 glob = "0.3"
+# System tray icon (cross-platform; the GUI only enables it on Windows,
+# like the Python app's tray.available()).
+tray-icon = "0.19"
 
+# GUI (egui/eframe) + native dialogs. Default features off: glow renderer +
+# bundled fonts only, to keep the binary small. Each platform section adds
+# what that platform needs.
 [target.'cfg(windows)'.dependencies]
 winreg = "0.5"
+eframe = { version = "0.28", default-features = false, features = ["default_fonts", "glow"] }
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.28", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+rfd = "0.15"
 
 [profile.release]
 opt-level = "z"       # optimize for binary size

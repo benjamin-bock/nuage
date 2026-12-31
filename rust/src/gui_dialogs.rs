@@ -1,0 +1,943 @@
+//! Dialog rendering for the egui GUI — `impl GuiApp` split out of gui.rs
+//! (file-size). Ports the Tkinter dialogs of savesync/gui.py: Settings,
+//! Scan results, Remove, Rename, Game exes, About, Update available /
+//! ready, the Steam Cloud-style conflict resolver, the error popup, and
+//! the always-on-top game-session toast viewport.
+
+use eframe::egui;
+
+use crate::config::FolderEntry;
+use crate::games;
+use crate::gui::{
+    debounce_label, debounce_seconds, fmt_duration, fmt_mtime, fmt_size, open_url, pick_folder,
+    period_label, readonly_values, toast_viewport_id, GuiApp, LogTag, COMPARE_CHOICES,
+    CONFLICT_CHOICES, DEBOUNCE_CHOICES_SEC, PROVIDER_CHOICES, SYNC_PERIODS_MIN,
+};
+
+impl GuiApp {
+    pub(crate) fn ui_dialogs(&mut self, ctx: &egui::Context) {
+        self.ui_settings(ctx);
+        self.ui_scan_dialog(ctx);
+        self.ui_remove_dialog(ctx);
+        self.ui_rename_dialog(ctx);
+        self.ui_game_exe_dialog(ctx);
+        self.ui_about(ctx);
+        self.ui_update_dialogs(ctx);
+        self.ui_conflicts_dialog(ctx);
+        self.ui_error_popup(ctx);
+    }
+
+    fn ui_settings(&mut self, ctx: &egui::Context) {
+        if self.settings.is_none() {
+            return;
+        }
+        // Take the state out so the render closures never hold a borrow
+        // into self while buttons mutate self.
+        let Some(mut st) = self.settings.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut save_clicked = false;
+        let mut cancel_clicked = false;
+        let mut browse_local_clicked = false;
+        let mut browse_root_clicked = false;
+        let cfg_interval_sec = self.cfg.interval_sec;
+        let settings_error = self.settings_error.clone();
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(560.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("settings_grid")
+                            .num_columns(3)
+                            .spacing([8.0, 6.0])
+                            .show(ui, |ui| {
+                                // provider
+                                ui.label("Provider / rclone remote");
+                                let values = readonly_values(&PROVIDER_CHOICES, &st.provider);
+                                egui::ComboBox::from_id_source("provider")
+                                    .selected_text(&st.provider)
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for v in values {
+                                            ui.selectable_value(&mut st.provider, v.clone(), v);
+                                        }
+                                    });
+                                ui.label(
+                                    egui::RichText::new("onedrive-local (recommended, no OAuth), onedrive, gdrive, dropbox, icloud, local")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                                // local path (only when provider == local)
+                                if st.provider == "local" {
+                                    ui.label("Local folder path");
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut st.local_path)
+                                                .desired_width(200.0),
+                                        );
+                                        if ui.button("Browse…").clicked() {
+                                            browse_local_clicked = true;
+                                        }
+                                    });
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "folder on this PC / network drive used as the cloud",
+                                        )
+                                        .weak()
+                                        .small(),
+                                    );
+                                    ui.end_row();
+                                }
+                                // cloud root folder
+                                ui.label("Cloud root folder");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut st.remote_dir)
+                                        .desired_width(220.0),
+                                );
+                                ui.label(
+                                    egui::RichText::new("name of the root folder where your save files are stored in the cloud (e.g. 'Nuage/')")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                                // engine
+                                ui.label("Engine");
+                                ui.checkbox(&mut st.engine_bisync, "bisync (two-way sync)");
+                                ui.label(
+                                    egui::RichText::new("on = bisync (sync), off = copy (backup — nothing is ever deleted)")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                                // conflicts
+                                ui.label("Conflicts");
+                                let values = readonly_values(&CONFLICT_CHOICES, &st.conflict);
+                                egui::ComboBox::from_id_source("conflict")
+                                    .selected_text(&st.conflict)
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for v in values {
+                                            ui.selectable_value(&mut st.conflict, v.clone(), v);
+                                        }
+                                    });
+                                ui.label(
+                                    egui::RichText::new("which side wins when both changed: newer / older / larger / smaller")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                                // compare
+                                ui.label("rclone compare");
+                                let values = readonly_values(&COMPARE_CHOICES, &st.compare);
+                                egui::ComboBox::from_id_source("compare")
+                                    .selected_text(&st.compare)
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for v in values {
+                                            ui.selectable_value(&mut st.compare, v.clone(), v);
+                                        }
+                                    });
+                                ui.label(
+                                    egui::RichText::new("fields compared to detect changes (e.g. size,modtime)")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                                // debounce
+                                ui.label("Save-change sync delay");
+                                let mut values: Vec<String> = DEBOUNCE_CHOICES_SEC
+                                    .iter()
+                                    .map(|s| debounce_label(*s))
+                                    .collect();
+                                let cur = debounce_seconds(&st.debounce);
+                                if !DEBOUNCE_CHOICES_SEC.contains(&cur) {
+                                    values.insert(0, debounce_label(cur));
+                                }
+                                egui::ComboBox::from_id_source("debounce")
+                                    .selected_text(&st.debounce)
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for v in values {
+                                            ui.selectable_value(&mut st.debounce, v.clone(), v);
+                                        }
+                                    });
+                                ui.label(
+                                    egui::RichText::new("push ~3 s after saves change (e.g. when you stop playing)")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                                // period
+                                ui.label("Sync every");
+                                let minutes = (cfg_interval_sec / 60).max(1);
+                                let mut values: Vec<String> = SYNC_PERIODS_MIN
+                                    .iter()
+                                    .map(|m| period_label(*m))
+                                    .collect();
+                                if !SYNC_PERIODS_MIN.contains(&minutes) {
+                                    values.insert(0, period_label(minutes));
+                                }
+                                egui::ComboBox::from_id_source("period")
+                                    .selected_text(&st.period)
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for v in values {
+                                            ui.selectable_value(&mut st.period, v.clone(), v);
+                                        }
+                                    });
+                                ui.label(
+                                    egui::RichText::new("periodic two-way sync (pull + push)")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                                // game roots
+                                ui.label("Game install folders");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut st.game_roots)
+                                            .desired_width(200.0),
+                                    );
+                                    if ui.button("📂 Browse…").clicked() {
+                                        browse_root_clicked = true;
+                                    }
+                                });
+                                ui.label(
+                                    egui::RichText::new("where games are installed, e.g. \"C:\\Games\" — scanned to auto-detect game exes")
+                                        .weak()
+                                        .small(),
+                                );
+                                ui.end_row();
+                            });
+                        ui.add_space(6.0);
+                        // boolean options: (label, config key, gray hint)
+                        ui.checkbox(
+                            &mut st.auto_sync_on_start,
+                            "Start auto-sync when the app launches",
+                        );
+                        ui.label(
+                            egui::RichText::new("runs in the background: watch + periodic sync")
+                                .weak()
+                                .small(),
+                        );
+                        ui.checkbox(&mut st.sync_on_start, "Sync on startup (pull cloud -> this PC)");
+                        ui.label(egui::RichText::new("one sync when the app opens").weak().small());
+                        ui.checkbox(&mut st.autostart, "Launch at startup");
+                        ui.label(
+                            egui::RichText::new("Windows: Startup folder / Linux: autostart / macOS: Login Items")
+                                .weak()
+                                .small(),
+                        );
+                        ui.checkbox(&mut st.minimize_to_tray, "Minimize to tray on close (Windows)");
+                        ui.label(
+                            egui::RichText::new("taskbar ^ icon; Exit in its menu quits for real")
+                                .weak()
+                                .small(),
+                        );
+                        ui.checkbox(&mut st.start_minimized, "Start minimized in the tray (Windows)");
+                        ui.label(
+                            egui::RichText::new("no window on launch — just the tray icon (requires minimize to tray)")
+                                .weak()
+                                .small(),
+                        );
+                        ui.checkbox(
+                            &mut st.manifest_lookup,
+                            "Use online save database (Ludusavi manifest)",
+                        );
+                        ui.label(
+                            egui::RichText::new("MIT database of save locations; downloads ~18 MB once, then offline")
+                                .weak()
+                                .small(),
+                        );
+                        ui.checkbox(&mut st.game_watch, "Detect running games (session sync)");
+                        ui.label(
+                            egui::RichText::new("fetch saves when a watched game launches, push them when it exits")
+                                .weak()
+                                .small(),
+                        );
+                        ui.checkbox(&mut st.game_toast, "Show the game confirmation toast");
+                        ui.label(
+                            egui::RichText::new("small always-on-top window when a watched game starts/stops")
+                                .weak()
+                                .small(),
+                        );
+                        ui.checkbox(&mut st.update_check, "Check for updates at startup");
+                        ui.label(
+                            egui::RichText::new("one request to the GitHub releases API; asks before installing")
+                                .weak()
+                                .small(),
+                        );
+                    });
+                ui.add_space(8.0);
+                if let Some(err) = &settings_error {
+                    ui.label(
+                        egui::RichText::new(err).color(egui::Color32::from_rgb(0xcc, 0x33, 0x33)),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        save_clicked = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+        // native folder pickers run outside the render closures
+        if browse_local_clicked {
+            if let Some(d) = pick_folder("Choose the local cloud folder") {
+                st.local_path = d.to_string_lossy().to_string();
+            }
+        }
+        if browse_root_clicked {
+            if let Some(d) = pick_folder("Select a game install folder") {
+                let mut roots = games::parse_game_roots(&st.game_roots);
+                let ds = d.to_string_lossy().to_string();
+                if !roots.iter().any(|r| r.eq_ignore_ascii_case(&ds)) {
+                    roots.push(ds);
+                }
+                st.game_roots = roots.join("; ");
+            }
+        }
+        if save_clicked {
+            self.settings = Some(st);
+            self.save_settings();
+            return;
+        }
+        if cancel_clicked || !open {
+            self.settings_error = None;
+            return;
+        }
+        self.settings = Some(st);
+    }
+
+    fn ui_scan_dialog(&mut self, ctx: &egui::Context) {
+        if self.scan_results.is_none() {
+            return;
+        }
+        let results = self.scan_results.clone().unwrap_or_default();
+        let mut checked = std::mem::take(&mut self.scan_checked);
+        if checked.len() != results.len() {
+            checked = vec![true; results.len()];
+        }
+        let mut open = true;
+        let mut add_clicked = false;
+        egui::Window::new("Detected save folders")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(640.0)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{} folder(s) detected — check the ones to watch:",
+                    results.len()
+                ));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (i, (_, p)) in results.iter().enumerate() {
+                            ui.checkbox(&mut checked[i], p.to_string_lossy());
+                        }
+                    });
+                ui.add_space(6.0);
+                if ui.button("Add selected").clicked() {
+                    add_clicked = true;
+                }
+            });
+        self.scan_checked = checked;
+        if add_clicked {
+            self.add_scanned();
+            return;
+        }
+        if !open {
+            self.scan_results = None;
+            self.scan_checked = Vec::new();
+        }
+    }
+
+    fn ui_remove_dialog(&mut self, ctx: &egui::Context) {
+        if self.remove_dlg.is_none() {
+            return;
+        }
+        let dlg = self.remove_dlg.clone().unwrap_or_default();
+        let mut ignore = self.remove_ignore;
+        let mut open = true;
+        let mut remove_clicked = false;
+        let mut cancel_clicked = false;
+        egui::Window::new("Remove folder")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(format!("Stop watching [{}] ?", dlg.0)).strong());
+                ui.label(egui::RichText::new(&dlg.1).weak());
+                ui.label("Files already in the cloud are kept.");
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut ignore,
+                    "Don't suggest this folder again in future scans",
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "(recommended for online games with native cloud saves and false positives)",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Remove").clicked() {
+                        remove_clicked = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+        self.remove_ignore = ignore;
+        if remove_clicked {
+            self.confirm_remove();
+            return;
+        }
+        if cancel_clicked || !open {
+            self.remove_dlg = None;
+        }
+    }
+
+    fn ui_rename_dialog(&mut self, ctx: &egui::Context) {
+        if self.rename_dlg.is_none() {
+            return;
+        }
+        let (old_key, mut buf) = self.rename_dlg.clone().unwrap_or_default();
+        let mut open = true;
+        let mut rename_clicked = false;
+        let mut cancel_clicked = false;
+        egui::Window::new("Rename key")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "New name for [{old_key}] (max {} chars):",
+                    crate::folders::MAX_KEY_LEN
+                ));
+                ui.label(
+                    egui::RichText::new("The cloud folder is moved too; a resync will follow.")
+                        .weak()
+                        .small(),
+                );
+                ui.add(egui::TextEdit::singleline(&mut buf).desired_width(280.0));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Rename").clicked() {
+                        rename_clicked = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+        self.rename_dlg = Some((old_key, buf));
+        if rename_clicked {
+            self.confirm_rename();
+            return;
+        }
+        if cancel_clicked || !open {
+            self.rename_dlg = None;
+        }
+    }
+
+    fn ui_game_exe_dialog(&mut self, ctx: &egui::Context) {
+        if self.game_exe_dlg.is_none() {
+            return;
+        }
+        let Some(mut dlg) = self.game_exe_dlg.take() else {
+            return;
+        };
+        let folders: Vec<FolderEntry> = self.cfg.folders.clone();
+        let mut open = true;
+        let mut save_clicked = false;
+        let mut clear_clicked = false;
+        egui::Window::new("Game executables (detection)")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(780.0)
+            .default_height(340.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Watched folders — set the game's .exe to guarantee detection (leave empty for auto-detection only):",
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("gamexe_grid")
+                            .striped(true)
+                            .num_columns(3)
+                            .show(ui, |ui| {
+                                ui.strong("key");
+                                ui.strong("path");
+                                ui.strong("game_exe");
+                                ui.end_row();
+                                for f in folders.iter().filter(|f| !f.path.is_empty()) {
+                                    let sel = dlg.selected.as_deref() == Some(f.key.as_str());
+                                    let exes = f
+                                        .game_exe
+                                        .as_ref()
+                                        .map(|e| e.list().join(", "))
+                                        .unwrap_or_default();
+                                    if ui.selectable_label(sel, &f.key).clicked()
+                                        || ui.selectable_label(sel, &f.path).clicked()
+                                        || ui.selectable_label(sel, &exes).clicked()
+                                    {
+                                        dlg.selected = Some(f.key.clone());
+                                        dlg.exe_buffer = exes.clone();
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Game exe(s), comma-separated:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dlg.exe_buffer).desired_width(280.0),
+                    );
+                    if ui.button("Save").clicked() {
+                        save_clicked = true;
+                    }
+                    if ui.button("Clear").clicked() {
+                        clear_clicked = true;
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Examples: terraria.exe, stardew valley.exe — auto-detection also scans your game roots (Settings) and Steam installs; CLI: games / game-root",
+                    )
+                    .weak()
+                    .small(),
+                );
+            });
+        self.game_exe_dlg = Some(dlg);
+        if save_clicked {
+            self.game_exe_save(false);
+            return;
+        }
+        if clear_clicked {
+            self.game_exe_save(true);
+            return;
+        }
+        if !open {
+            self.game_exe_dlg = None;
+        }
+    }
+
+    fn ui_about(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        let mut ok_clicked = false;
+        egui::Window::new("About Nuage")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::Image::new(egui::include_image!(
+                            "../../packaging/icons/logo-complete-small.png"
+                        ))
+                        .max_size(egui::vec2(300.0, 120.0)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Nuage — Cloud Save Sync").strong().size(16.0));
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Bidirectional sync of your PC game saves to your own cloud\n(OneDrive, Google Drive, Dropbox…) via rclone bisync.\nNo account on our side — your saves never leave your cloud.",
+                        )
+                        .weak(),
+                    );
+                    ui.add_space(6.0);
+                    ui.label("Free & open source — MIT License");
+                    ui.hyperlink("https://github.com/benjamin-bock/nuage");
+                    ui.add_space(8.0);
+                    if ui.button("OK").clicked() {
+                        ok_clicked = true;
+                    }
+                });
+            });
+        if ok_clicked || !open {
+            self.show_about = false;
+        }
+    }
+
+    fn ui_update_dialogs(&mut self, ctx: &egui::Context) {
+        // update available (packaged builds)
+        if let Some(info) = self.update_info.clone() {
+            let mut open = true;
+            let mut install_clicked = false;
+            let mut skip_clicked = false;
+            let mut later_clicked = false;
+            egui::Window::new("Update available")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("🎉 Nuage {} is available", info.tag))
+                            .strong()
+                            .size(15.0),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Installed version: {}",
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                        .weak(),
+                    );
+                    let notes = info.notes.trim();
+                    if !notes.is_empty() {
+                        egui::ScrollArea::vertical()
+                            .max_height(200.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(&notes[..notes.len().min(4000)]).wrap(),
+                                );
+                            });
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("⬇ Install and restart").clicked() {
+                            install_clicked = true;
+                        }
+                        if ui.button("Skip this version").clicked() {
+                            skip_clicked = true;
+                        }
+                        if ui.button("Later").clicked() {
+                            later_clicked = true;
+                        }
+                    });
+                });
+            if install_clicked {
+                self.update_info = None;
+                self.download_update(info);
+                return;
+            }
+            if skip_clicked {
+                self.skip_update(&info);
+                self.update_info = None;
+                return;
+            }
+            if later_clicked || !open {
+                self.update_info = None;
+            }
+        }
+        // update available but no self-update (debug builds)
+        if let Some(info) = self.update_url_prompt.clone() {
+            let mut open = true;
+            let mut open_clicked = false;
+            let mut cancel_clicked = false;
+            egui::Window::new("Nuage — update available")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "Nuage {} is available (installed: {}).",
+                        info.tag,
+                        env!("CARGO_PKG_VERSION")
+                    ));
+                    ui.label("Open the releases page to download it?");
+                    ui.label(
+                        egui::RichText::new("(Automatic install works in the packaged app only.)")
+                            .weak()
+                            .small(),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Open releases page").clicked() {
+                            open_clicked = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                });
+            if open_clicked {
+                open_url(&info.url);
+                self.update_url_prompt = None;
+                return;
+            }
+            if cancel_clicked || !open {
+                self.update_url_prompt = None;
+            }
+        }
+        // update downloaded: confirm restart
+        if let Some((_, info)) = self.update_ready.clone() {
+            let mut open = true;
+            let mut restart_clicked = false;
+            let mut cancel_clicked = false;
+            egui::Window::new("Nuage — update ready")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(format!("Nuage {} has been downloaded.", info.tag));
+                    ui.label("Restart now to install it? Nuage closes and reopens automatically (verified restart, up to ~1 minute).");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Restart now").clicked() {
+                            restart_clicked = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                });
+            if restart_clicked {
+                self.confirm_restart();
+                return;
+            }
+            if cancel_clicked {
+                self.push_log(
+                    "Update canceled — you will be prompted again at the next start.",
+                    LogTag::Normal,
+                );
+                self.update_ready = None;
+                return;
+            }
+            if !open {
+                self.update_ready = None;
+            }
+        }
+    }
+
+    fn ui_conflicts_dialog(&mut self, ctx: &egui::Context) {
+        if self.conflicts.is_none() {
+            return;
+        }
+        let divs = self.conflicts.clone().unwrap_or_default();
+        let mut conflict_key = self.conflict_key.clone();
+        let mut open = true;
+        let mut keep_local = false;
+        let mut keep_cloud = false;
+        let mut cancel_clicked = false;
+        egui::Window::new("⚠ Save conflicts detected")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(720.0)
+            .default_height(480.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Both sides changed independently. Pick which version to keep:",
+                    )
+                    .strong(),
+                );
+                let mut keys: Vec<String> = self
+                    .cfg
+                    .folders
+                    .iter()
+                    .filter(|f| divs.contains_key(&f.key))
+                    .map(|f| f.key.clone())
+                    .collect();
+                keys.sort();
+                if keys.len() > 1 {
+                    ui.horizontal(|ui| {
+                        ui.label("Folder:");
+                        egui::ComboBox::from_id_source("conflict_key")
+                            .selected_text(&conflict_key)
+                            .width(240.0)
+                            .show_ui(ui, |ui| {
+                                for k in &keys {
+                                    ui.selectable_value(&mut conflict_key, k.clone(), k);
+                                }
+                            });
+                    });
+                }
+                let Some(d) = divs.get(&conflict_key).cloned() else {
+                    return;
+                };
+                ui.add_space(4.0);
+                ui.columns(2, |cols| {
+                    for i in 0..2 {
+                        let (side, other, is_local) = if i == 0 {
+                            (&d.local, &d.remote, true)
+                        } else {
+                            (&d.remote, &d.local, false)
+                        };
+                        cols[i].group(|ui| {
+                            let title = if is_local {
+                                format!("💻 This PC (local) — {conflict_key}")
+                            } else {
+                                format!("☁ Cloud — {conflict_key}")
+                            };
+                            ui.label(egui::RichText::new(title).strong());
+                            ui.separator();
+                            let label = if is_local { "cloud" } else { "local" };
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Last modified: {}",
+                                    fmt_mtime(side.latest_mtime)
+                                ))
+                                .strong(),
+                            );
+                            if side.latest_mtime > 0.0 && other.latest_mtime > 0.0 {
+                                let diff = (side.latest_mtime - other.latest_mtime).abs();
+                                if side.latest_mtime > other.latest_mtime {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "  → newer than {label} by {}",
+                                            fmt_duration(diff)
+                                        ))
+                                        .color(egui::Color32::from_rgb(0x22, 0x88, 0x33)),
+                                    );
+                                } else if side.latest_mtime < other.latest_mtime {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "  → older than {label} by {}",
+                                            fmt_duration(diff)
+                                        ))
+                                        .color(egui::Color32::from_rgb(0xcc, 0x88, 0x00)),
+                                    );
+                                }
+                            }
+                            ui.label(format!(
+                                "Files: {}  ({})",
+                                side.file_count,
+                                fmt_size(side.total_size)
+                            ));
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    for f in side.files.iter().take(50) {
+                                        ui.label(
+                                            egui::RichText::new(format!("  {f}"))
+                                                .monospace()
+                                                .small(),
+                                        );
+                                    }
+                                    if side.files.len() > 50 {
+                                        ui.label(format!(
+                                            "  … and {} more",
+                                            side.files.len() - 50
+                                        ));
+                                    }
+                                });
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("💻 Keep local").clicked() {
+                        keep_local = true;
+                    }
+                    if ui.button("☁ Keep cloud").clicked() {
+                        keep_cloud = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+        self.conflict_key = conflict_key;
+        if keep_local {
+            let key = self.conflict_key.clone();
+            self.resolve_conflict(key, "local".to_string());
+            return;
+        }
+        if keep_cloud {
+            let key = self.conflict_key.clone();
+            self.resolve_conflict(key, "remote".to_string());
+            return;
+        }
+        if cancel_clicked || !open {
+            self.conflicts = None;
+        }
+    }
+
+    fn ui_error_popup(&mut self, ctx: &egui::Context) {
+        if self.error_popup.is_none() {
+            return;
+        }
+        let err = self.error_popup.clone().unwrap_or_default();
+        let mut open = true;
+        let mut ok_clicked = false;
+        egui::Window::new("Nuage")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(err).color(egui::Color32::from_rgb(0xcc, 0x33, 0x33)));
+                ui.add_space(6.0);
+                if ui.button("OK").clicked() {
+                    ok_clicked = true;
+                }
+            });
+        if ok_clicked || !open {
+            self.error_popup = None;
+        }
+    }
+
+    // -------------------------------------------------- UI: toast ----
+
+    pub(crate) fn ui_toast(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.toast.clone() else {
+            return;
+        };
+        let id = toast_viewport_id();
+        let monitor = ctx.input(|i| i.viewport().monitor_size);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("Nuage")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_always_on_top()
+            .with_inner_size([340.0, 96.0]);
+        if let Some(m) = monitor {
+            builder = builder.with_position(egui::pos2((m.x - 340.0 - 24.0).max(0.0), 48.0));
+        }
+        let bg = egui::Color32::from_rgb(0x1e, 0x1e, 0x2e);
+        let clicked = ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::none()
+                        .fill(bg)
+                        .inner_margin(egui::Margin::same(14.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new(&t.title)
+                            .color(egui::Color32::from_rgb(0x89, 0xdc, 0xeb))
+                            .strong(),
+                    );
+                    ui.add_space(5.0);
+                    let col = if t.ok {
+                        egui::Color32::from_rgb(0xa6, 0xe3, 0xa1)
+                    } else {
+                        egui::Color32::from_rgb(0xf3, 0x8b, 0xa8)
+                    };
+                    ui.add(egui::Label::new(egui::RichText::new(&t.text).color(col)).wrap());
+                })
+                .response
+                .clicked()
+        });
+        if clicked {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Close);
+            self.toast = None;
+        }
+    }
+}
