@@ -17,6 +17,26 @@ pub(crate) fn normalize_path(p: PathBuf) -> PathBuf {
     p
 }
 
+/// Strip the Windows verbatim path prefix (\\?\, \\?\UNC\) that
+/// `fs::canonicalize` adds. Python's Path.resolve() never produces it,
+/// and config files must stay byte-compatible with the Python app.
+#[cfg(windows)]
+pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
+        return PathBuf::from(format!("\\\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        return PathBuf::from(rest);
+    }
+    p
+}
+
+#[cfg(not(windows))]
+pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
+    p
+}
+
 /// Rename `from` onto `to`, replacing `to` when it already exists.
 ///
 /// `std::fs::rename` replaces the target on Unix; on Windows it can fail

@@ -1034,7 +1034,7 @@ pub fn suggest_from(
             }
             for p in expand_template(template, &ctx) {
                 let rp = match fs::canonicalize(&p) {
-                    Ok(c) => c.to_string_lossy().to_string(),
+                    Ok(c) => crate::util::strip_verbatim(c).to_string_lossy().to_string(),
                     Err(_) => continue,
                 };
                 if seen.contains(&rp) {

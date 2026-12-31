@@ -31,7 +31,7 @@ pub fn real_ctx<'a>(log: &'a dyn Fn(&str)) -> Ctx<'a> {
 }
 
 fn resolve(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    crate::util::strip_verbatim(fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
 fn sanitize_key(s: &str) -> String {

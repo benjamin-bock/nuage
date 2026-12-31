@@ -158,7 +158,8 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn config_path() -> PathBuf {
-    config_dir().join(CONFIG_FILE)
+    // normalize_separators: display parity with str(Path) in the Python app
+    crate::util::normalize_path(config_dir().join(CONFIG_FILE))
 }
 
 pub fn load_config() -> Config {

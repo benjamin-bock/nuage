@@ -67,7 +67,8 @@ fn cli_dispatch(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("list") => cmd_list(),
-        Some("scan") => cmd_scan(),
+        Some("scan") => cmd_scan(&args[1..]),
+        Some("init") => cmd_init(),
         Some("games") => cmd_games(),
         Some("sync") => cmd_sync(&args[1..]),
         Some("watch") => cmd_watch(&args[1..]),
@@ -83,6 +84,7 @@ fn cli_dispatch(args: &[String]) -> ExitCode {
         Some("resync") => cmd_resync(&args[1..]),
         Some("quota") => cmd_quota(),
         Some("check-update") => cmd_check_update(),
+        Some("autostart") => cmd_autostart(&args[1..]),
         Some("rclone") => cmd_rclone(&args[1..]),
         _ => {
             print_usage();
@@ -135,10 +137,17 @@ fn print_game_exe_scan(cfg: &config::Config) {
     }
 }
 
-/// Read-only: detect save folders, same output as the Python CLI `scan`
-/// (without --auto; --auto lands with the init/setup phase).
-fn cmd_scan() -> ExitCode {
-    let cfg = config::load_config();
+/// Read-only: detect save folders, same output as the Python CLI `scan`.
+/// `--auto` drops old false positives first, then adds every new detected
+/// folder (like the Python CLI `scan --auto`).
+fn cmd_scan(args: &[String]) -> ExitCode {
+    let auto = args.iter().any(|a| a == "--auto");
+    let mut cfg = config::load_config();
+    if auto {
+        let log = |m: &str| println!("{m}");
+        let ctx = folders::real_ctx(&log);
+        folders::clean_config(&mut cfg, &ctx);
+    }
     let found = detect::scan(&cfg, &log::default_log);
     if found.is_empty() {
         println!("No save folder detected.");
@@ -160,9 +169,109 @@ fn cmd_scan() -> ExitCode {
     for (i, (_, p)) in new.iter().enumerate() {
         println!("  [{i}] {}", p.display());
     }
-    println!("Manual add: add \"<path>\"   |   add all: scan --auto");
+    if auto {
+        let log = |m: &str| println!("{m}");
+        let ctx = folders::real_ctx(&log);
+        for (_, p) in &new {
+            if let Err(e) = folders::add_folder(&p.to_string_lossy(), &mut cfg, &ctx) {
+                println!("ERROR: {e}");
+            }
+        }
+        println!("Done. Check with: list");
+    } else {
+        println!("Manual add: add \"<path>\"   |   add all: scan --auto");
+    }
     print_game_exe_scan(&cfg);
     ExitCode::SUCCESS
+}
+
+/// Interactive first-run configuration (port of the Python CLI `init`).
+fn cmd_init() -> ExitCode {
+    let mut cfg = config::load_config();
+    println!("=== Nuage configuration ===");
+    println!("Providers: 'onedrive-local' (RECOMMENDED: local OneDrive folder, no OAuth,");
+    println!("  also works with work/school accounts), 'gdrive-local', 'dropbox-local',");
+    println!("  'icloud', 'local:<path>', or an rclone remote: onedrive, gdrive, dropbox, mega...");
+    cfg.remote = prompt("Provider / rclone remote name", &cfg.remote);
+    cfg.remote_dir = prompt("Root folder in the cloud", &cfg.remote_dir);
+    cfg.engine = prompt("Engine: bisync (sync) or copy (backup)", &cfg.engine);
+    cfg.conflict_resolve =
+        prompt("Conflicts: newer/older/larger/smaller", &cfg.conflict_resolve);
+    let interval_default = cfg.interval_sec.to_string();
+    let interval = prompt("Sync interval (s) for watch", &interval_default);
+    cfg.interval_sec = interval.parse().unwrap_or(cfg.interval_sec);
+    let roots_default = cfg.game_roots.join("; ");
+    let roots = prompt(
+        "Game install folders (where your games live, e.g. \"C:\\Games\"; semicolon-separated, empty to skip - auto-detects game exes)",
+        &roots_default,
+    );
+    cfg.game_roots = games::parse_game_roots(&roots);
+    if let Err(e) = config::save_config(&cfg) {
+        println!("ERROR: could not save config: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!("Config saved to {}", config::config_path().display());
+    if !sync::is_local_backend(&cfg) && rclone::find_rclone().is_none() {
+        println!("WARNING: rclone not found -> scripts/fetch_rclone.py or PATH");
+    } else if !sync::is_local_backend(&cfg) {
+        println!("If not done yet: rclone config  (connect your cloud)");
+    }
+    println!("Next step: scan --auto   then   sync");
+    ExitCode::SUCCESS
+}
+
+/// input() with a default, like the Python CLI's _prompt (EOF -> default).
+fn prompt(text: &str, default: &str) -> String {
+    print!("{text} [{default}]: ");
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) => default.to_string(), // EOF
+        Ok(_) => {
+            let v = line.trim();
+            if v.is_empty() {
+                default.to_string()
+            } else {
+                v.to_string()
+            }
+        }
+        Err(_) => default.to_string(),
+    }
+}
+
+/// OS autostart control (used by the setup scripts; the GUI settings
+/// toggle calls the same autostart module).
+fn cmd_autostart(args: &[String]) -> ExitCode {
+    let log = |m: &str| println!("{m}");
+    match args.first().map(String::as_str) {
+        Some("on") => {
+            if autostart::set_autostart(true, &log) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Some("off") => {
+            if autostart::set_autostart(false, &log) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Some("status") | None => {
+            if autostart::is_autostart_enabled() {
+                println!("Autostart is ON");
+            } else {
+                println!("Autostart is OFF");
+            }
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("ERROR: usage: autostart <on|off|status>");
+            ExitCode::from(2)
+        }
+    }
 }
 
 /// Read-only: show the exe -> folder detection map and running games
@@ -617,7 +726,8 @@ fn print_usage() {
          Commands implemented so far:\n\
          \x20 version          print the version\n\
          \x20 list             list watched folders (read-only)\n\
-         \x20 scan             detect save folders (read-only)\n\
+         \x20 init             interactive first-run configuration\n\
+         \x20 scan [--auto]    detect save folders (read-only; --auto adds them)\n\
          \x20 games            show the exe -> folder detection map (read-only)\n\
          \x20 sync [--dry-run] sync all watched folders\n\
          \x20 watch [--once]   watch mode (Ctrl+C to quit)\n\
@@ -633,9 +743,11 @@ fn print_usage() {
          \x20 resync [key]     force an initial resync\n\
          \x20 quota            show cloud/disk storage usage\n\
          \x20 check-update     check GitHub for a newer release (read-only)\n\
+         \x20 autostart <on|off|status>\n\
          \x20 rclone <args...> debug: run the bundled rclone\n\
          \n\
-         Planned: init (first-run setup), GUI + tray...\n\
+         Planned: none — the CLI is feature-complete; the GUI is the default\n\
+         entry point (no args). The Python app (savesync.py) remains usable.\n\
          The Python app (savesync.py) remains fully usable meanwhile."
     );
 }

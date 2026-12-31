@@ -160,7 +160,7 @@ pub(crate) fn expand_user(p: &Path) -> PathBuf {
 /// those, so fall back to an absolutized path.)
 pub fn norm_path(p: &Path) -> String {
     let expanded = expand_user(p);
-    let resolved = fs::canonicalize(&expanded).unwrap_or_else(|_| {
+    let resolved = crate::util::strip_verbatim(fs::canonicalize(&expanded).unwrap_or_else(|_| {
         if expanded.is_absolute() {
             expanded.clone()
         } else {
@@ -168,7 +168,7 @@ pub fn norm_path(p: &Path) -> String {
                 .map(|d| d.join(&expanded))
                 .unwrap_or(expanded)
         }
-    });
+    }));
     resolved.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
