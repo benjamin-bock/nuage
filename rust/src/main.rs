@@ -11,9 +11,11 @@ mod detect;
 mod divergence;
 mod folders;
 mod games;
+mod http;
 mod log;
 mod rclone;
 mod sync;
+mod updater;
 mod util;
 mod watcher;
 
@@ -21,6 +23,9 @@ use std::collections::HashSet;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Best-effort boot marker for the self-update helper (no-op in debug
+    // builds, like the Python app running from source).
+    let _ = updater::write_boot_marker();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("version") | Some("--version") | Some("-V") => {
@@ -43,6 +48,7 @@ fn main() -> ExitCode {
         Some("resolve") => cmd_resolve(&args[1..]),
         Some("resync") => cmd_resync(&args[1..]),
         Some("quota") => cmd_quota(),
+        Some("check-update") => cmd_check_update(),
         Some("rclone") => cmd_rclone(&args[1..]),
         _ => {
             print_usage();
@@ -493,6 +499,35 @@ fn cmd_quota() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Read-only: check the GitHub releases API for a newer Nuage version
+/// (same output as the Python CLI `check-update`). One HTTPS GET on
+/// api.github.com; explicit command, so it runs regardless of the
+/// update_check config.
+fn cmd_check_update() -> ExitCode {
+    let current = env!("CARGO_PKG_VERSION");
+    match updater::check_for_update(current, updater::CHECK_TIMEOUT_SEC) {
+        Ok(Some(info)) => {
+            println!("New version available: {} (installed: {current})", info.tag);
+            println!("Release page: {}", info.url);
+            if let Some(name) = &info.asset_name {
+                println!("Binary for this platform: {name}");
+            } else {
+                println!("No binary for this platform in that release.");
+            }
+            println!("Run the GUI to install it (it offers to download + restart).");
+            ExitCode::SUCCESS
+        }
+        Ok(None) => {
+            println!("Nuage {current} is up to date.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            println!("Update check failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Debug passthrough: run the bundled rclone with the given arguments
 /// (e.g. `nuage rclone version`). Verifies the embed/extract/run chain.
 fn cmd_rclone(args: &[String]) -> ExitCode {
@@ -539,9 +574,10 @@ fn print_usage() {
          \x20 resolve <key> <local|cloud>\n\
          \x20 resync [key]     force an initial resync\n\
          \x20 quota            show cloud/disk storage usage\n\
+         \x20 check-update     check GitHub for a newer release (read-only)\n\
          \x20 rclone <args...> debug: run the bundled rclone\n\
          \n\
-         Planned: check-update, init (first-run setup), GUI + tray...\n\
+         Planned: init (first-run setup), GUI + tray...\n\
          The Python app (savesync.py) remains fully usable meanwhile."
     );
 }
