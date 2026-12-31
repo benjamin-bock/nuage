@@ -185,7 +185,7 @@ pub fn is_ignored(path: &Path, cfg: &Config) -> bool {
 
 /// (dirs, files) of a directory without following symlinks — like
 /// os.walk(followlinks=False), and safe against symlink cycles.
-fn list_dir(d: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+pub(crate) fn list_dir(d: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for e in fs::read_dir(d)? {

@@ -183,7 +183,7 @@ pub fn real_sync_env<'a>(log: &'a (dyn Fn(&str) + Send + Sync)) -> SyncEnv<'a> {
     }
 }
 
-fn run_or_err(runner: &dyn RcloneRunner, args: &[&str]) -> (i32, String) {
+pub(crate) fn run_or_err(runner: &dyn RcloneRunner, args: &[&str]) -> (i32, String) {
     match runner.run(args, 900) {
         Ok(o) => (o.code, o.out),
         Err(e) => (-1, e.to_string()),

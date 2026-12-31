@@ -1,17 +1,20 @@
 //! Nuage — Rust rewrite. Entry point and CLI dispatch.
 //!
-//! Implemented so far: `version`, `list`, `scan`, `games` (read-only),
-//! `sync`, `rclone` (debug passthrough).
+//! Implemented so far: `version`, `list`, `scan`, `games`, `sync`, `watch`,
+//! `add`, `remove`, `rename`, `clean`, `game-exe`, `game-root`,
+//! `rclone` (debug passthrough).
 //! Everything else lands phase by phase; the Python app remains the
 //! reference and stays fully usable until parity is reached.
 
 mod config;
 mod detect;
+mod folders;
 mod games;
 mod log;
 mod rclone;
 mod sync;
 mod util;
+mod watcher;
 
 use std::collections::HashSet;
 use std::process::ExitCode;
@@ -27,6 +30,13 @@ fn main() -> ExitCode {
         Some("scan") => cmd_scan(),
         Some("games") => cmd_games(),
         Some("sync") => cmd_sync(&args[1..]),
+        Some("watch") => cmd_watch(&args[1..]),
+        Some("add") => cmd_add(&args[1..]),
+        Some("remove") => cmd_remove(&args[1..]),
+        Some("rename") => cmd_rename(&args[1..]),
+        Some("clean") => cmd_clean(),
+        Some("game-exe") => cmd_game_exe(&args[1..]),
+        Some("game-root") => cmd_game_root(&args[1..]),
         Some("rclone") => cmd_rclone(&args[1..]),
         _ => {
             print_usage();
@@ -167,6 +177,163 @@ fn cmd_sync(args: &[String]) -> ExitCode {
     }
 }
 
+/// Watch mode (like the Python CLI `watch`): Watcher + GameWatcher with
+/// session hooks. `--once` runs a single sync_all and exits.
+/// Blocks until the process is terminated (Ctrl+C); the graceful stop
+/// button lands with the GUI.
+fn cmd_watch(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--once") {
+        let mut cfg = config::load_config();
+        let env = sync::real_sync_env(&log::default_log);
+        let results = sync::sync_all(&mut cfg, false, &env, &HashSet::new());
+        return if results.iter().all(|r| r.ok) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    let cfg = config::load_config();
+    let state = std::sync::Arc::new(games::GameState::new());
+    let watcher = std::sync::Arc::new(watcher::Watcher::start(
+        Some(state.clone()),
+        Box::new(|m: &str| log::default_log(m)),
+        Box::new(|_r: &sync::SyncResult| {}),
+    ));
+    let mut _gw = None;
+    if cfg.game_watch {
+        let hooks = watcher::game_session_hooks(
+            Some(watcher.clone()),
+            None,
+            std::sync::Arc::new(|m: &str| log::default_log(m)),
+        );
+        _gw = Some(games::GameWatcher::start(
+            state.clone(),
+            Box::new(|m: &str| log::default_log(m)),
+            hooks.on_start,
+            hooks.on_stop,
+            Box::new(|| config::load_config()),
+            Box::new(games::running_processes),
+            Box::new(|cfg: &config::Config| games::build_game_map_real(cfg)),
+        ));
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+fn cmd_add(args: &[String]) -> ExitCode {
+    let Some(path) = args.first() else {
+        eprintln!("ERROR: usage: add <path>");
+        return ExitCode::from(2);
+    };
+    let mut cfg = config::load_config();
+    let ctx = folders::real_ctx(&log::default_log);
+    match folders::add_folder(path, &mut cfg, &ctx) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_remove(args: &[String]) -> ExitCode {
+    let Some(key) = args.first() else {
+        eprintln!("ERROR: usage: remove <key> [--ignore]");
+        return ExitCode::from(2);
+    };
+    let ignore = args.iter().any(|a| a == "--ignore");
+    let mut cfg = config::load_config();
+    let ctx = folders::real_ctx(&log::default_log);
+    folders::remove_folder(key, &mut cfg, &ctx, ignore);
+    ExitCode::SUCCESS
+}
+
+fn cmd_rename(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        eprintln!("ERROR: usage: rename <old-key> <new-key>");
+        return ExitCode::from(2);
+    }
+    let mut cfg = config::load_config();
+    let ctx = folders::real_ctx(&log::default_log);
+    match folders::rename_folder(&args[0], &args[1], &mut cfg, &ctx) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            println!("ERROR: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_clean() -> ExitCode {
+    let mut cfg = config::load_config();
+    let ctx = folders::real_ctx(&log::default_log);
+    folders::clean_config(&mut cfg, &ctx);
+    ExitCode::SUCCESS
+}
+
+fn cmd_game_exe(args: &[String]) -> ExitCode {
+    let Some(key) = args.first() else {
+        eprintln!("ERROR: usage: game-exe <key> [exe...]");
+        return ExitCode::from(2);
+    };
+    let mut cfg = config::load_config();
+    let ctx = folders::real_ctx(&log::default_log);
+    match folders::set_game_exe(key, &args[1..], &mut cfg, &ctx) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            println!("ERROR: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_game_root(args: &[String]) -> ExitCode {
+    let mut cfg = config::load_config();
+    let ctx = folders::real_ctx(&log::default_log);
+    if let Some(pos) = args.iter().position(|a| a == "--add") {
+        let Some(path) = args.get(pos + 1) else {
+            eprintln!("ERROR: usage: game-root --add <path>");
+            return ExitCode::from(2);
+        };
+        return match folders::add_game_root(path, &mut cfg, &ctx) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                println!("ERROR: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--remove") {
+        let Some(path) = args.get(pos + 1) else {
+            eprintln!("ERROR: usage: game-root --remove <path>");
+            return ExitCode::from(2);
+        };
+        folders::remove_game_root(path, &mut cfg, &ctx);
+        return ExitCode::SUCCESS;
+    }
+    // list (default)
+    let roots = games::configured_game_roots(&cfg);
+    if roots.is_empty() {
+        println!("No game root configured. Add one: game-root --add \"C:\\Games\"");
+        return ExitCode::SUCCESS;
+    }
+    println!("Game roots (scanned for game exes):");
+    for r in &roots {
+        println!("  {}", r.display());
+    }
+    let index = games::scan_game_exes(&cfg, None, &games::default_scan_listdir, 0);
+    if index.is_empty() {
+        println!("  (no game exe found in these roots)");
+    }
+    let mut sorted: Vec<(&String, &games::GameDirInfo)> = index.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    for (_, info) in sorted {
+        println!("  {}: {}", info.dir, info.exes.join(", "));
+    }
+    ExitCode::SUCCESS
+}
+
 /// Debug passthrough: run the bundled rclone with the given arguments
 /// (e.g. `nuage rclone version`). Verifies the embed/extract/run chain.
 fn cmd_rclone(args: &[String]) -> ExitCode {
@@ -201,10 +368,17 @@ fn print_usage() {
          \x20 scan             detect save folders (read-only)\n\
          \x20 games            show the exe -> folder detection map (read-only)\n\
          \x20 sync [--dry-run] sync all watched folders\n\
-         \x20 rclone <args...> debug: run the bundled rclone (e.g. rclone version)\n\
+         \x20 watch [--once]   watch mode (Ctrl+C to quit)\n\
+         \x20 add <path>       add a folder to watch\n\
+         \x20 remove <key> [--ignore]\n\
+         \x20 rename <old> <new>\n\
+         \x20 clean            drop folders that became false positives\n\
+         \x20 game-exe <key> [exe...]\n\
+         \x20 game-root [--add|--remove <path>]\n\
+         \x20 rclone <args...> debug: run the bundled rclone\n\
          \n\
-         Planned: add, remove, rename, status, conflicts, resolve, resync,\n\
-         \x20 watch, clean, game-exe, game-root, quota, check-update...\n\
+         Planned: status, conflicts, resolve, resync, quota, check-update,\n\
+         \x20 init (first-run setup), GUI + tray...\n\
          The Python app (savesync.py) remains fully usable meanwhile."
     );
 }
