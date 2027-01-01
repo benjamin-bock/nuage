@@ -155,6 +155,16 @@ external API. Ported 1:1 from the Python app:
   dismiss — opaque card with the Nuage logo + severity accent bar; eframe 0.28
   cannot do per-viewport transparency reliably, see `ui_toast`) + `GameExeDialog`
   + Settings field *Game install folders*. CLI: `games`, `game-exe`, `game-root`.
+- GUI main table has an **Executable** column (priority: manual `game_exe` >
+  persisted detected suggestion > running now > auto candidate, else "—").
+  When a launch is auto-detected for a folder with no manual exe, the name is
+  persisted in `FolderEntry.extra["detected_game_exe"]` (serde flatten, survives
+  restarts) and a proposal dialog offers to save it (one click -> `set_game_exe`);
+  *Ignore* stores `extra["game_exe_declined"]` so that exact exe is not proposed
+  again. The auto-candidate map is refreshed ~every 10 s on a worker thread
+  (`UiMsg::GameMap`; root scan cached 300 s globally). Pure logic lives in
+  `games.rs` (`exe_cell`, `should_suggest_exe`, `detected_suggestion`,
+  `invert_game_map`) with unit tests.
 
 ## GUI notes (rust/src/gui.rs + gui_dialogs.rs)
 

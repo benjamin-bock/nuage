@@ -21,6 +21,7 @@ impl GuiApp {
         self.ui_remove_dialog(ctx);
         self.ui_rename_dialog(ctx);
         self.ui_game_exe_dialog(ctx);
+        self.ui_exe_suggestion(ctx);
         self.ui_about(ctx);
         self.ui_update_dialogs(ctx);
         self.ui_conflicts_dialog(ctx);
@@ -641,6 +642,68 @@ impl GuiApp {
         }
         if !open {
             self.game_exe_dlg = None;
+        }
+    }
+
+    /// Proposal shown when a game launch was auto-detected for a folder
+    /// with no manual executable: one click saves the detected exe.
+    /// The suggestion is persisted in the config (FolderEntry.extra), so
+    /// it reappears next time Nuage starts until used or ignored.
+    fn ui_exe_suggestion(&mut self, ctx: &egui::Context) {
+        if self.exe_suggest_snoozed {
+            return;
+        }
+        let Some((key, exe)) = self.pending_exe_suggestion() else {
+            return;
+        };
+        let path = self
+            .cfg
+            .folders
+            .iter()
+            .find(|f| f.key == key)
+            .map(|f| f.path.clone())
+            .unwrap_or_default();
+        let mut open = true;
+        let mut use_clicked = false;
+        let mut ignore_clicked = false;
+        egui::Window::new("Executable detected")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Nuage detected a game executable:").strong());
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(&exe).monospace().size(14.0));
+                ui.label(format!("for [{key}]"));
+                ui.label(egui::RichText::new(&path).weak().small());
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Save it as this folder's game executable? Auto-detection already \
+                         works — saving makes it explicit and guaranteed (game binary: \
+                         .exe on Windows, .app on macOS, any binary on Linux).",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(format!("Use \"{exe}\"")).clicked() {
+                        use_clicked = true;
+                    }
+                    if ui.button("Ignore").clicked() {
+                        ignore_clicked = true;
+                    }
+                });
+            });
+        if use_clicked {
+            self.exe_suggestion_use(&key, &exe);
+        } else if ignore_clicked {
+            self.exe_suggestion_ignore(&key, &exe);
+        } else if !open {
+            // × = snooze for this session; the suggestion stays persisted
+            // and is proposed again the next time Nuage starts.
+            self.exe_suggest_snoozed = true;
         }
     }
 
