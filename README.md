@@ -76,8 +76,11 @@ No account needed on our side: everything goes to *your own* cloud account. The 
   shows a small always-on-top toast ("☁ Nuage — \<game\>: saves up to date ✓"), freezes
   change-triggered syncs while you play, and pushes your saves back when the game exits.
   Detection is automatic (folder paths + Steam install dirs + your **game install
-  folders** like `C:\Games`); force a specific exe with
-  **🎮 Game exe…** or CLI `game-exe`. See the *Game detection* section below.
+  folders** like `C:\Games`); the main table's **Executable path** column shows what
+  was detected per folder, and right-clicking a row offers **Open exe folder**,
+  **Set exe…** (file picker) and **Copy exe path** — or use CLI `game-exe`.
+  When a launch is auto-detected for a folder with no manual exe, Nuage proposes
+  to save the detected executable with one click. See the *Game detection* section below.
 - **New PC detection**: if the local folder is empty and the cloud has saves, they are downloaded first — the cloud is never wiped by an empty folder.
 - **Automatic updates**: at startup Nuage checks the [GitHub releases](https://github.com/benjamin-bock/nuage/releases)
   for a newer version and offers to install it — the new binary is downloaded (SHA-256 verified
@@ -152,7 +155,7 @@ mnemonics, system menu bar on macOS) + **3 quick-access buttons** (🔄 Sync now
 | Menu | Items |
 |---|---|
 | **File** | Add folder… (Ctrl+N) · Remove folder… (Del) · Settings… · Exit (Ctrl+Q, ⌘Q on macOS) |
-| **Edit** | Rename… (F2) · Game exe… · Clean watched list… |
+| **Edit** | Rename… (F2) · Clean watched list… |
 | **Tools** | Scan for saves… · Sync now (F5) · Status (dry-run) · Conflicts… · ☑ Auto-sync |
 | **Help** | Check for updates… · About Nuage |
 
@@ -275,7 +278,7 @@ Config file (JSON):
 | `update_check` | check the GitHub releases API for a newer version at GUI startup (default `true`; the download only starts after you accept) |
 | `update_skipped` | release tag muted via *Skip this version* in the update dialog (default `""`) |
 | `game_roots` | folders where games are installed, e.g. `["C:\\Games"]` — scanned (read-only, cached 5 min) for each game's top-level exes, linked to watched folders by containment or name (default `[]`; set via Settings → *Game install folders* or CLI `game-root --add`) |
-| `folders[].game_exe` | optional manual game executable(s) for a watched folder, e.g. `["terraria.exe"]` — takes precedence over auto-detection |
+| `folders[].game_exe` | optional manual game executable(s) for a watched folder, e.g. `["terraria.exe"]` or a full path `["C:\\Games\\Terraria\\Terraria.exe"]` (right-click → *Set exe…* stores the full path) — takes precedence over auto-detection; matching always uses the basename |
 
 ## Automation
 

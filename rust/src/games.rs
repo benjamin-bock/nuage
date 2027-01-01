@@ -586,57 +586,182 @@ pub fn should_suggest_exe(f: &FolderEntry, exe: &str) -> bool {
     declined != Some(exe)
 }
 
-/// Invert an exe -> key game map into key -> exe (first exe wins), for
-/// display in the main window's Executable column.
-pub fn invert_game_map(map: &HashMap<String, String>) -> HashMap<String, String> {
-    let mut inv = HashMap::new();
-    for (exe, key) in map {
-        inv.entry(key.clone()).or_insert_with(|| exe.clone());
-    }
-    inv
+/// Where the Executable-path column entry comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExeSrc {
+    Manual,
+    Detected,
+    Auto,
 }
 
-/// Main-table Executable column: (text, weak, hover). Priority:
-/// manual game_exe > persisted detected suggestion > running now >
-/// auto-detected candidate > nothing matched yet.
+/// The detection map (normalized exe -> folder key) plus a normalized-exe ->
+/// full-path index built from the game-root scan and each watched folder's
+/// Steam install dir. The root scan is cached 300 s globally.
+pub fn game_map_and_paths_real(
+    cfg: &Config,
+) -> (HashMap<String, String>, HashMap<String, String>) {
+    let index = scan_game_exes(cfg, None, &default_scan_listdir, 300);
+    let map = build_game_map(cfg, &|p| steam_install_exes(p, &default_exe_listdir), &index);
+    let mut norm2path: HashMap<String, String> = HashMap::new();
+    for info in index.values() {
+        for exe in &info.exes {
+            let norm = norm_exe(exe);
+            if norm.is_empty() {
+                continue;
+            }
+            let full = Path::new(&info.dir).join(exe).to_string_lossy().to_string();
+            norm2path.entry(norm).or_insert(full);
+        }
+    }
+    // Steam install dirs containing a watched folder's save path
+    for f in cfg.folders.iter().filter(|f| !f.path.is_empty()) {
+        let Some(install) = steam_install_dir(Path::new(&f.path)) else {
+            continue;
+        };
+        for exe in default_exe_listdir(&install).into_iter().take(64) {
+            let name = exe
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let norm = norm_exe(&name);
+            if norm.is_empty() || NON_GAME_EXES.contains(&norm.as_str()) {
+                continue;
+            }
+            norm2path
+                .entry(norm)
+                .or_insert_with(|| exe.to_string_lossy().to_string());
+        }
+    }
+    (map, norm2path)
+}
+
+/// Resolve the full path of a detected executable for a folder, when it
+/// lives in a scanned game root or Steam install. None when only the
+/// normalized name is known.
+pub fn resolve_exe_path(cfg: &Config, key: &str, exe_norm: &str) -> Option<String> {
+    let (map, norm2path) = game_map_and_paths_real(cfg);
+    if map.get(exe_norm).map(|k| k.as_str()) != Some(key) {
+        return None;
+    }
+    norm2path.get(exe_norm).cloned()
+}
+
+/// key -> (display text, source) for the Executable path column. Resolves
+/// full paths from the path index when possible; falls back to the stored
+/// or detected name. Missing files are flagged " (missing)".
+pub fn build_exe_display_map(
+    cfg: &Config,
+    map: &HashMap<String, String>,
+    norm2path: &HashMap<String, String>,
+) -> HashMap<String, (String, ExeSrc)> {
+    let mut out = HashMap::new();
+    for f in cfg
+        .folders
+        .iter()
+        .filter(|f| !f.path.is_empty() && !f.key.is_empty())
+    {
+        let entry = manual_exes(f)
+            .first()
+            .map(|e| (e.clone(), ExeSrc::Manual))
+            .or_else(|| detected_suggestion(f).map(|d| (d, ExeSrc::Detected)))
+            .or_else(|| {
+                map.iter()
+                    .find(|(_, k)| k.as_str() == f.key.as_str())
+                    .map(|(n, _)| (n.clone(), ExeSrc::Auto))
+            });
+        if let Some((raw, src)) = entry {
+            let text = resolve_exe_display(&raw, f.key.as_str(), map, norm2path);
+            out.insert(f.key.clone(), (text, src));
+        }
+    }
+    out
+}
+
+fn resolve_exe_display(
+    raw: &str,
+    key: &str,
+    map: &HashMap<String, String>,
+    norm2path: &HashMap<String, String>,
+) -> String {
+    let norm = norm_exe(raw);
+    let path_like = raw.contains('/') || raw.contains('\\');
+    // Key-scoped resolution first (the detection map says this exe belongs
+    // to this folder), then any index hit with the same normalized name.
+    let scoped = if map.get(&norm).map(|k| k.as_str()) == Some(key) {
+        norm2path.get(&norm)
+    } else {
+        None
+    };
+    let resolved = scoped.or_else(|| norm2path.get(&norm));
+    if path_like {
+        if Path::new(raw).exists() {
+            return raw.to_string();
+        }
+        if let Some(p) = resolved {
+            return p.clone();
+        }
+        return format!("{raw} (missing)");
+    }
+    resolved.cloned().unwrap_or_else(|| raw.to_string())
+}
+
+/// Main-table Executable path column: (text, weak, hover).
+/// `entry` is the display-map entry (text, source) for the folder;
+/// `running` is the normalized exe currently running for the folder.
+/// Priority: manual > detected suggestion > running now > auto candidate.
 pub fn exe_cell(
-    f: &FolderEntry,
+    entry: Option<(&str, ExeSrc)>,
     running: Option<&str>,
-    auto: Option<&str>,
+    norm2path: &HashMap<String, String>,
 ) -> (String, bool, &'static str) {
-    if let Some(m) = &f.game_exe {
-        return (
-            m.list().join(", "),
+    let run_text = |r: &str| {
+        norm2path
+            .get(r)
+            .cloned()
+            .unwrap_or_else(|| r.to_string())
+    };
+    match (entry, running) {
+        (Some((t, ExeSrc::Manual)), Some(r)) if norm_exe(t) == r => (
+            format!("{t} (running)"),
             false,
-            "Manual game executable — edit via Edit → Game exe…",
-        );
-    }
-    if let Some(d) = detected_suggestion(f) {
-        return (
-            format!("{d} (detected)"),
+            "Manual game executable — running right now (right-click → Open exe folder / Set exe… / Copy exe path)",
+        ),
+        (Some((t, ExeSrc::Manual)), _) => (
+            t.to_string(),
             false,
-            "Detected at the last launch — save it from the proposal dialog or Edit → Game exe…",
-        );
-    }
-    if let Some(r) = running {
-        return (
-            format!("{r} (running)"),
+            "Manual game executable — right-click → Open exe folder / Set exe… / Copy exe path",
+        ),
+        (Some((t, ExeSrc::Detected)), Some(r)) if norm_exe(t) == r => (
+            format!("{t} (running)"),
+            false,
+            "Detected executable — running right now; save it via the proposal dialog or right-click → Set exe…",
+        ),
+        (Some((t, ExeSrc::Detected)), _) => (
+            format!("{t} (detected)"),
+            false,
+            "Detected at the last launch — save it from the proposal dialog or right-click → Set exe…",
+        ),
+        (Some((_t, ExeSrc::Auto)), Some(r)) => (
+            format!("{} (running)", run_text(r)),
             false,
             "Auto-detected: this executable is running right now",
-        );
-    }
-    if let Some(a) = auto {
-        return (
-            format!("{a} (auto)"),
+        ),
+        (Some((t, ExeSrc::Auto)), None) => (
+            format!("{t} (auto)"),
             false,
-            "Auto-detected candidate (game roots, Steam installs, folder name)",
-        );
+            "Auto-detected candidate (game roots, Steam installs, folder name) — right-click → Set exe… to make it manual",
+        ),
+        (None, Some(r)) => (
+            format!("{} (running)", run_text(r)),
+            false,
+            "Auto-detected: this executable is running right now",
+        ),
+        (None, None) => (
+            "—".to_string(),
+            true,
+            "No executable matched yet — launch the game once and Nuage will propose to save it, or right-click → Set exe…",
+        ),
     }
-    (
-        "—".to_string(),
-        true,
-        "No executable matched yet — launch the game once and Nuage will propose to save it",
-    )
 }
 
 // ------------------------------------------------- process list + parsers
@@ -990,33 +1115,42 @@ mod tests {
 
     #[test]
     fn exe_cell_priority_manual_beats_all() {
-        let mut f = FolderEntry {
-            key: "k".to_string(),
-            path: "p".to_string(),
-            resynced: true,
-            ..Default::default()
-        };
+        let norm2path: HashMap<String, String> = HashMap::new();
         // nothing matched -> weak dash
-        let (t, weak, _) = exe_cell(&f, None, None);
+        let (t, weak, _) = exe_cell(None, None, &norm2path);
         assert_eq!(t, "—");
         assert!(weak);
         // auto candidate
-        let (t, weak, _) = exe_cell(&f, None, Some("terraria"));
+        let (t, weak, _) = exe_cell(Some(("terraria", ExeSrc::Auto)), None, &norm2path);
         assert_eq!(t, "terraria (auto)");
         assert!(!weak);
-        // running beats auto
-        let (t, _, _) = exe_cell(&f, Some("terraria"), Some("other"));
-        assert_eq!(t, "terraria (running)");
-        // persisted detected suggestion beats running
-        f = folder_with_extra("k", DETECTED_EXE_KEY, "terraria");
-        let (t, _, _) = exe_cell(&f, Some("terraria"), None);
-        assert_eq!(t, "terraria (detected)");
-        // manual beats everything
-        f.game_exe = Some(crate::config::GameExe::One("Terraria.exe".to_string()));
-        let (t, _, _) = exe_cell(&f, Some("terraria"), Some("x"));
-        assert_eq!(t, "Terraria.exe");
-        // ...and the suggestion is considered consumed
-        assert_eq!(detected_suggestion(&f), None);
+        // running beats auto, resolved through the path index
+        let mut np = HashMap::new();
+        np.insert("terraria".to_string(), "C:\\Games\\Terraria\\Terraria.exe".to_string());
+        let (t, _, _) = exe_cell(Some(("terraria", ExeSrc::Auto)), Some("terraria"), &np);
+        assert_eq!(t, "C:\\Games\\Terraria\\Terraria.exe (running)");
+        // running with no entry at all
+        let (t, _, _) = exe_cell(None, Some("terraria"), &np);
+        assert_eq!(t, "C:\\Games\\Terraria\\Terraria.exe (running)");
+        // detected suggestion
+        let (t, _, _) = exe_cell(Some(("C:\\Games\\Terraria\\Terraria.exe", ExeSrc::Detected)), None, &np);
+        assert_eq!(t, "C:\\Games\\Terraria\\Terraria.exe (detected)");
+        // manual beats everything; running same exe appends the suffix
+        let (t, _, _) = exe_cell(
+            Some(("C:\\Games\\Terraria\\Terraria.exe", ExeSrc::Manual)),
+            Some("terraria"),
+            &np,
+        );
+        assert_eq!(t, "C:\\Games\\Terraria\\Terraria.exe (running)");
+        let (t, _, _) = exe_cell(
+            Some(("C:\\Games\\Terraria\\Terraria.exe", ExeSrc::Manual)),
+            None,
+            &np,
+        );
+        assert_eq!(t, "C:\\Games\\Terraria\\Terraria.exe");
+        // manual for a different exe than the running one: manual wins, no suffix
+        let (t, _, _) = exe_cell(Some(("other.exe", ExeSrc::Manual)), Some("terraria"), &np);
+        assert_eq!(t, "other.exe");
     }
 
     #[test]
@@ -1039,16 +1173,43 @@ mod tests {
     }
 
     #[test]
-    fn invert_game_map_key_to_exe() {
-        let mut m = HashMap::new();
-        m.insert("a".to_string(), "k1".to_string());
-        m.insert("b".to_string(), "k1".to_string());
-        m.insert("c".to_string(), "k2".to_string());
-        let inv = invert_game_map(&m);
-        assert_eq!(inv.len(), 2);
-        assert_eq!(inv.get("k2").map(|s| s.as_str()), Some("c"));
-        let k1 = inv.get("k1").map(|s| s.as_str()).unwrap();
-        assert!(k1 == "a" || k1 == "b");
+    fn build_exe_display_map_resolves_paths() {
+        // fake cfg: one folder, manual bare name resolved via the path index
+        let mut cfg = Config::default();
+        cfg.folders.push(FolderEntry {
+            key: "k".to_string(),
+            path: "C:\\saves\\Terraria".to_string(),
+            resynced: true,
+            game_exe: Some(crate::config::GameExe::One("terraria".to_string())),
+            extra: Default::default(),
+        });
+        let mut map = HashMap::new();
+        map.insert("terraria".to_string(), "k".to_string());
+        let mut norm2path = HashMap::new();
+        norm2path.insert(
+            "terraria".to_string(),
+            "C:\\Games\\Terraria\\Terraria.exe".to_string(),
+        );
+        let disp = build_exe_display_map(&cfg, &map, &norm2path);
+        let (text, src) = disp.get("k").unwrap();
+        assert_eq!(text, "C:\\Games\\Terraria\\Terraria.exe");
+        assert_eq!(*src, ExeSrc::Manual);
+
+        // auto candidate without manual: falls back to the map name
+        cfg.folders[0].game_exe = None;
+        let disp = build_exe_display_map(&cfg, &map, &norm2path);
+        let (text, src) = disp.get("k").unwrap();
+        assert_eq!(text, "C:\\Games\\Terraria\\Terraria.exe");
+        assert_eq!(*src, ExeSrc::Auto);
+
+        // missing path file is flagged
+        cfg.folders[0].game_exe = Some(crate::config::GameExe::One(
+            "C:\\gone\\game.exe".to_string(),
+        ));
+        let empty: HashMap<String, String> = HashMap::new();
+        let disp = build_exe_display_map(&cfg, &empty, &empty);
+        let (text, _) = disp.get("k").unwrap();
+        assert_eq!(text, "C:\\gone\\game.exe (missing)");
     }
 
     #[test]

@@ -255,7 +255,10 @@ pub fn rename_folder(old_key: &str, new_key: &str, cfg: &mut Config, ctx: &Ctx) 
 }
 
 /// Port of set_game_exe(): set (or clear, with an empty list) the manual
-/// game executable(s) of a watched folder. Auto-detection keeps working.
+/// game executable(s) of a watched folder. Entries may be bare names or
+/// full paths — matching always normalizes to the basename (norm_exe), so
+/// both work; the GUI stores full paths, the CLI accepts either.
+/// Auto-detection keeps working.
 pub fn set_game_exe(key: &str, exes: &[String], cfg: &mut Config, ctx: &Ctx) -> Result<(), String> {
     let log = ctx.log;
     let Some(idx) = cfg.folders.iter().position(|f| f.key == key) else {
@@ -263,16 +266,19 @@ pub fn set_game_exe(key: &str, exes: &[String], cfg: &mut Config, ctx: &Ctx) -> 
     };
     let mut cleaned: Vec<String> = Vec::new();
     for exe in exes {
-        // Separator-agnostic basename (see norm_exe): Windows-style paths must
-        // not keep their whole string on Linux. Mirrors Python _exe_basename.
+        // Trim quotes/whitespace and trailing separators, but KEEP full
+        // paths: the GUI stores the executable path so users can find it.
         let trimmed = exe.trim().trim_matches('"');
         let name = trimmed
             .trim_end_matches(|c| c == '/' || c == '\\')
-            .rsplit(|c| c == '/' || c == '\\')
-            .next()
-            .unwrap_or(trimmed)
             .to_string();
-        if !name.is_empty() && !cleaned.iter().any(|e| e.to_lowercase() == name.to_lowercase()) {
+        if name.is_empty() {
+            continue;
+        }
+        // Dedupe on the normalized basename: the same game exe spelled as
+        // a bare name or a full path counts once (first spelling wins).
+        let norm = crate::games::norm_exe(&name);
+        if !norm.is_empty() && !cleaned.iter().any(|e| crate::games::norm_exe(e) == norm) {
             cleaned.push(name);
         }
     }
@@ -631,7 +637,14 @@ mod tests {
         )
         .unwrap();
         let list = cfg.folders[0].game_exe.as_ref().unwrap().list();
-        assert_eq!(list, vec!["My Game.exe".to_string(), "quoted.exe".to_string()]);
+        // full paths are preserved; dedupe happens on the normalized basename
+        assert_eq!(
+            list,
+            vec![
+                "C:\\Games\\My Game.exe".to_string(),
+                "quoted.exe".to_string()
+            ]
+        );
 
         set_game_exe("k", &[], &mut cfg, &ctx).unwrap(); // clear
         assert!(cfg.folders[0].game_exe.is_none());

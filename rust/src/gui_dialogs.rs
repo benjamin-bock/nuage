@@ -6,7 +6,6 @@
 
 use eframe::egui;
 
-use crate::config::FolderEntry;
 use crate::games;
 use crate::gui::{
     debounce_label, debounce_seconds, fmt_duration, fmt_mtime, fmt_size, open_url, pick_folder,
@@ -20,7 +19,6 @@ impl GuiApp {
         self.ui_scan_dialog(ctx);
         self.ui_remove_dialog(ctx);
         self.ui_rename_dialog(ctx);
-        self.ui_game_exe_dialog(ctx);
         self.ui_exe_suggestion(ctx);
         self.ui_about(ctx);
         self.ui_update_dialogs(ctx);
@@ -557,91 +555,6 @@ impl GuiApp {
         }
         if cancel_clicked || !open {
             self.rename_dlg = None;
-        }
-    }
-
-    fn ui_game_exe_dialog(&mut self, ctx: &egui::Context) {
-        if self.game_exe_dlg.is_none() {
-            return;
-        }
-        let Some(mut dlg) = self.game_exe_dlg.take() else {
-            return;
-        };
-        let folders: Vec<FolderEntry> = self.cfg.folders.clone();
-        let mut open = true;
-        let mut save_clicked = false;
-        let mut clear_clicked = false;
-        egui::Window::new("Game executables (detection)")
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(780.0)
-            .default_height(340.0)
-            .show(ctx, |ui| {
-                ui.label(
-                    "Watched folders — set the game's .exe to guarantee detection (leave empty for auto-detection only):",
-                );
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        egui::Grid::new("gamexe_grid")
-                            .striped(true)
-                            .num_columns(3)
-                            .show(ui, |ui| {
-                                ui.strong("key");
-                                ui.strong("path");
-                                ui.strong("game_exe");
-                                ui.end_row();
-                                for f in folders.iter().filter(|f| !f.path.is_empty()) {
-                                    let sel = dlg.selected.as_deref() == Some(f.key.as_str());
-                                    let exes = f
-                                        .game_exe
-                                        .as_ref()
-                                        .map(|e| e.list().join(", "))
-                                        .unwrap_or_default();
-                                    if ui.selectable_label(sel, &f.key).clicked()
-                                        || ui.selectable_label(sel, &f.path).clicked()
-                                        || ui.selectable_label(sel, &exes).clicked()
-                                    {
-                                        dlg.selected = Some(f.key.clone());
-                                        dlg.exe_buffer = exes.clone();
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Game exe(s), comma-separated:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut dlg.exe_buffer).desired_width(280.0),
-                    );
-                    if ui.button("Save").clicked() {
-                        save_clicked = true;
-                    }
-                    if ui.button("Clear").clicked() {
-                        clear_clicked = true;
-                    }
-                });
-                ui.label(
-                    egui::RichText::new(
-                        "Examples: terraria.exe, stardew valley.exe — auto-detection also scans your game roots (Settings) and Steam installs; CLI: games / game-root",
-                    )
-                    .weak()
-                    .small(),
-                );
-            });
-        self.game_exe_dlg = Some(dlg);
-        if save_clicked {
-            self.game_exe_save(false);
-            return;
-        }
-        if clear_clicked {
-            self.game_exe_save(true);
-            return;
-        }
-        if !open {
-            self.game_exe_dlg = None;
         }
     }
 

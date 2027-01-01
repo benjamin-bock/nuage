@@ -150,21 +150,28 @@ external API. Ported 1:1 from the Python app:
 - `Watcher(game_state=...)` — folders of running games are **frozen**: no
   change-triggered sync and excluded from periodic `sync_all(skip=...)`.
 - Config: `game_watch` (default on), `game_toast` (default on), `game_poll_sec`
-  (2), `game_roots`, per-folder `game_exe` (GUI 🎮 Game exe… / CLI `game-exe`).
+  (2), `game_roots`, per-folder `game_exe` (CLI `game-exe`; GUI right-click
+  → Set exe…). Entries may be bare names or full paths — matching always
+  normalizes to the basename, and the GUI stores full paths.
 - GUI: `Toast` (always-on-top viewport, top-right, auto-dismiss ~6 s, click to
   dismiss — opaque card with the Nuage logo + severity accent bar; eframe 0.28
-  cannot do per-viewport transparency reliably, see `ui_toast`) + `GameExeDialog`
+  cannot do per-viewport transparency reliably, see `ui_toast`)
   + Settings field *Game install folders*. CLI: `games`, `game-exe`, `game-root`.
-- GUI main table has an **Executable** column (priority: manual `game_exe` >
-  persisted detected suggestion > running now > auto candidate, else "—").
-  When a launch is auto-detected for a folder with no manual exe, the name is
-  persisted in `FolderEntry.extra["detected_game_exe"]` (serde flatten, survives
-  restarts) and a proposal dialog offers to save it (one click -> `set_game_exe`);
-  *Ignore* stores `extra["game_exe_declined"]` so that exact exe is not proposed
-  again. The auto-candidate map is refreshed ~every 10 s on a worker thread
-  (`UiMsg::GameMap`; root scan cached 300 s globally). Pure logic lives in
-  `games.rs` (`exe_cell`, `should_suggest_exe`, `detected_suggestion`,
-  `invert_game_map`) with unit tests.
+- GUI main table has an **Executable path** column (priority: manual `game_exe`
+  > persisted detected suggestion > running now > auto candidate, else "—").
+  Full paths are resolved from the game-root scan + Steam install dirs
+  (`games::game_map_and_paths_real`, refreshed ~every 10 s on a worker via
+  `UiMsg::GameMap`). Right-click on a row offers *Open exe folder*,
+  *Set exe…* (file picker, stores the full path), *Copy exe path*.
+- When a launch is auto-detected for a folder with no manual exe, the name
+  (resolved to a full path when possible) is persisted in
+  `FolderEntry.extra["detected_game_exe"]` (serde flatten, survives restarts)
+  and a proposal dialog offers to save it (one click -> `set_game_exe`);
+  *Ignore* stores `extra["game_exe_declined"]` so that exact exe is not
+  proposed again. Pure logic lives in `games.rs` (`exe_cell`,
+  `should_suggest_exe`, `detected_suggestion`, `build_exe_display_map`,
+  `resolve_exe_path`) with unit tests. The old *Game executables* dialog was
+  removed (redundant with the column + context menu + proposal).
 
 ## GUI notes (rust/src/gui.rs + gui_dialogs.rs)
 
