@@ -140,6 +140,17 @@ pub(crate) fn pick_folder(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).pick_folder()
 }
 
+/// File picker for a game executable. Filters are platform-appropriate:
+/// .exe on Windows, .app bundles on macOS, anything on Linux.
+pub(crate) fn pick_exe_file(title: &str) -> Option<PathBuf> {
+    let d = rfd::FileDialog::new().set_title(title);
+    #[cfg(windows)]
+    let d = d.add_filter("Executable", &["exe"]);
+    #[cfg(target_os = "macos")]
+    let d = d.add_filter("Application", &["app"]);
+    d.pick_file()
+}
+
 pub(crate) fn open_url(url: &str) {
     #[cfg(windows)]
     {
@@ -186,7 +197,10 @@ pub(crate) enum UiMsg {
     ScanResults(Vec<(PathBuf, PathBuf)>),
     Conflicts(HashMap<String, Divergence>),
     GameExeDetected(String, String), // key, exe — auto-detected launch, no manual exe
-    GameMap(HashMap<String, String>), // key -> auto exe (Executable column cache)
+    GameMap(
+        HashMap<String, (String, games::ExeSrc)>,
+        HashMap<String, String>,
+    ), // key -> (display text, source), norm exe -> full path
     Refresh,
 }
 
@@ -290,11 +304,6 @@ impl SettingsState {
     }
 }
 
-pub(crate) struct GameExeState {
-    pub selected: Option<String>,
-    pub exe_buffer: String,
-}
-
 #[cfg(windows)]
 pub(crate) struct TrayState {
     pub icon: tray_icon::TrayIcon,
@@ -365,7 +374,6 @@ pub(crate) struct GuiApp {
     pub remove_dlg: Option<(String, String)>,
     pub remove_ignore: bool,
     pub rename_dlg: Option<(String, String)>,
-    pub game_exe_dlg: Option<GameExeState>,
     pub show_about: bool,
     pub update_info: Option<UpdateInfo>,
     pub update_url_prompt: Option<UpdateInfo>,
@@ -373,8 +381,9 @@ pub(crate) struct GuiApp {
     pub conflicts: Option<HashMap<String, Divergence>>,
     pub conflict_key: String,
     pub error_popup: Option<String>,
-    // Executable column + detected-exe proposal
-    pub exe_map: HashMap<String, String>,
+    // Executable path column + detected-exe proposal
+    pub exe_map: HashMap<String, (String, games::ExeSrc)>,
+    pub exe_norm2path: HashMap<String, String>,
     pub exe_map_at: Option<Instant>,
     pub exe_map_running: bool,
     pub exe_suggest_snoozed: bool,
@@ -416,7 +425,6 @@ impl GuiApp {
             remove_dlg: None,
             remove_ignore: true,
             rename_dlg: None,
-            game_exe_dlg: None,
             show_about: false,
             update_info: None,
             update_url_prompt: None,
@@ -425,6 +433,7 @@ impl GuiApp {
             conflict_key: String::new(),
             error_popup: None,
             exe_map: HashMap::new(),
+            exe_norm2path: HashMap::new(),
             exe_map_at: None,
             exe_map_running: false,
             exe_suggest_snoozed: false,
@@ -479,7 +488,6 @@ impl GuiApp {
             && self.scan_results.is_none()
             && self.remove_dlg.is_none()
             && self.rename_dlg.is_none()
-            && self.game_exe_dlg.is_none()
             && !self.show_about
             && self.update_info.is_none()
             && self.update_url_prompt.is_none()
@@ -508,8 +516,9 @@ impl GuiApp {
                 UiMsg::ScanResults(found) => self.on_scan_results(found),
                 UiMsg::Conflicts(divs) => self.on_conflicts(divs),
                 UiMsg::GameExeDetected(key, exe) => self.on_game_exe_detected(&key, &exe),
-                UiMsg::GameMap(map) => {
+                UiMsg::GameMap(map, norm2path) => {
                     self.exe_map = map;
+                    self.exe_norm2path = norm2path;
                     self.exe_map_at = Some(Instant::now());
                     self.exe_map_running = false;
                 }
@@ -583,8 +592,9 @@ impl GuiApp {
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let cfg = config::load_config();
-                let inv = games::invert_game_map(&games::build_game_map_real(&cfg));
-                let _ = tx.send(UiMsg::GameMap(inv));
+                let (map, norm2path) = games::game_map_and_paths_real(&cfg);
+                let disp = games::build_exe_display_map(&cfg, &map, &norm2path);
+                let _ = tx.send(UiMsg::GameMap(disp, norm2path));
             });
         }
     }
@@ -1295,56 +1305,30 @@ impl GuiApp {
 
     // -------------------------------------------------- game exe ----
 
-    pub(crate) fn open_game_exe(&mut self) {
-        self.game_exe_dlg = Some(GameExeState {
-            selected: None,
-            exe_buffer: String::new(),
-        });
-    }
-
-    pub(crate) fn game_exe_save(&mut self, clear: bool) {
-        let Some(dlg) = self.game_exe_dlg.as_mut() else {
-            return;
-        };
-        let Some(key) = dlg.selected.clone() else {
-            return;
-        };
-        let exes: Vec<String> = if clear {
-            dlg.exe_buffer.clear();
-            Vec::new()
-        } else {
-            dlg.exe_buffer
-                .split(',')
-                .map(|e| e.trim().to_string())
-                .filter(|e| !e.is_empty())
-                .collect()
-        };
-        let mut cfg = config::load_config();
-        let log = worker_log(&self.tx);
-        let ctx = folders::real_ctx(&log);
-        match folders::set_game_exe(&key, &exes, &mut cfg, &ctx) {
-            Ok(()) => self.cfg = config::load_config(),
-            Err(e) => self.error_popup = Some(e),
-        }
-    }
-
     /// A game launch was auto-detected for a folder with no manual exe:
     /// persist the suggestion (survives restarts) so the GUI can propose
     /// saving it. Runs on the UI thread (message from the game watcher).
     pub(crate) fn on_game_exe_detected(&mut self, key: &str, exe: &str) {
-        let mut cfg = config::load_config();
+        let cfg = config::load_config();
+        if !cfg.folders.iter().any(|f| f.key == key) {
+            return;
+        }
+        // Resolve the full path when the exe lives in a scanned game root
+        // or Steam install; fall back to the normalized name otherwise.
+        let resolved = games::resolve_exe_path(&cfg, key, exe).unwrap_or_else(|| exe.to_string());
+        let mut cfg = cfg;
         let Some(f) = cfg.folders.iter_mut().find(|f| f.key == key) else {
             return;
         };
-        if !games::should_suggest_exe(f, exe) {
+        if !games::should_suggest_exe(f, &resolved) {
             return;
         }
-        if games::detected_suggestion(f).as_deref() == Some(exe) {
+        if games::detected_suggestion(f).as_deref() == Some(resolved.as_str()) {
             return; // already persisted
         }
         f.extra.insert(
             games::DETECTED_EXE_KEY.to_string(),
-            Value::String(exe.to_string()),
+            Value::String(resolved.clone()),
         );
         if let Err(e) = config::save_config(&cfg) {
             self.error_popup = Some(format!("Could not save config: {e}"));
@@ -1352,7 +1336,7 @@ impl GuiApp {
         }
         self.cfg = config::load_config();
         self.push_log(
-            &format!("Executable detected for [{key}]: {exe} — proposal shown (or Edit → Game exe…)."),
+            &format!("Executable detected for [{key}]: {resolved} — proposal shown (or right-click → Set exe…)."),
             LogTag::Normal,
         );
     }
@@ -1371,6 +1355,13 @@ impl GuiApp {
     /// Proposal accepted: save the detected exe as the folder's manual
     /// game_exe (detection keeps working either way) and clear the suggestion.
     pub(crate) fn exe_suggestion_use(&mut self, key: &str, exe: &str) {
+        self.set_manual_exe(key, exe);
+    }
+
+    /// Set the manual game executable (full path or bare name) for a folder,
+    /// clearing any pending detected suggestion / decline. Used by the
+    /// proposal dialog and the right-click "Set exe…" action.
+    pub(crate) fn set_manual_exe(&mut self, key: &str, exe: &str) {
         let mut cfg = config::load_config();
         let log = worker_log(&self.tx);
         let ctx = folders::real_ctx(&log);
@@ -1390,6 +1381,25 @@ impl GuiApp {
             }
             Err(e) => self.error_popup = Some(e),
         }
+    }
+
+    /// Best known executable path for a folder (display map first, then raw
+    /// manual entries). None when only a bare name is known.
+    pub(crate) fn exe_path_for(&self, key: &str) -> Option<String> {
+        if let Some((t, _)) = self.exe_map.get(key) {
+            if t.contains('/') || t.contains('\\') {
+                return Some(t.clone());
+            }
+        }
+        self.cfg
+            .folders
+            .iter()
+            .find(|f| f.key == key)
+            .and_then(|f| {
+                games::manual_exes(f)
+                    .into_iter()
+                    .find(|e| e.contains('/') || e.contains('\\'))
+            })
     }
 
     /// Proposal ignored: drop the suggestion and remember the decline so
@@ -1449,10 +1459,6 @@ impl GuiApp {
                     .clicked()
                 {
                     self.do_rename();
-                    ui.close_menu();
-                }
-                if ui.button("Game exe…").clicked() {
-                    self.open_game_exe();
                     ui.close_menu();
                 }
                 if ui.button("Clean watched list…").clicked() {
@@ -1590,17 +1596,21 @@ impl GuiApp {
                     .show(ui, |ui| {
                         ui.strong("Key");
                         ui.strong("Path");
-                        ui.strong("Executable");
+                        ui.strong("Executable path");
                         ui.strong("State");
                         ui.end_row();
                         let running = self.game_state.active_map();
                         for f in folders.iter().filter(|f| !f.path.is_empty()) {
                             let sel = selected.as_deref() == Some(f.key.as_str());
                             let state = if f.resynced { "synced" } else { "resync" };
+                            let entry = self
+                                .exe_map
+                                .get(f.key.as_str())
+                                .map(|(t, s)| (t.as_str(), *s));
                             let (exe_text, exe_weak, exe_hover) = games::exe_cell(
-                                f,
+                                entry,
                                 running.get(f.key.as_str()).map(|s| s.as_str()),
-                                self.exe_map.get(f.key.as_str()).map(|s| s.as_str()),
+                                &self.exe_norm2path,
                             );
                             // Ellipsize long keys/paths so the State column
                             // stays visible; full text on hover.
@@ -1608,16 +1618,17 @@ impl GuiApp {
                                 .selectable_label(sel, ellipsize(&f.key, 30))
                                 .on_hover_text(&f.key);
                             let r2 = ui
-                                .selectable_label(sel, ellipsize(&f.path, 56))
+                                .selectable_label(sel, ellipsize(&f.path, 48))
                                 .on_hover_text(&f.path);
+                            let exe_shown = ellipsize(&exe_text, 44);
                             let exe_label = if exe_weak {
-                                egui::RichText::new(&exe_text).weak()
+                                egui::RichText::new(&exe_shown).weak()
                             } else {
-                                egui::RichText::new(&exe_text)
+                                egui::RichText::new(&exe_shown)
                             };
                             let r3 = ui
                                 .selectable_label(sel, exe_label)
-                                .on_hover_text(exe_hover);
+                                .on_hover_text(format!("{exe_text}\n{exe_hover}"));
                             let r4 = ui.selectable_label(sel, state);
                             if r1.clicked() || r2.clicked() || r3.clicked() || r4.clicked() {
                                 clicked_key = Some(f.key.clone());
@@ -1667,6 +1678,46 @@ impl GuiApp {
         }
         if ui.button("Copy path").clicked() {
             ui.ctx().copy_text(path.to_string());
+            ui.close_menu();
+        }
+        ui.separator();
+        let exe_path = self.exe_path_for(key);
+        if ui
+            .add_enabled(exe_path.is_some(), egui::Button::new("Open exe folder"))
+            .on_hover_text("Open the folder containing the game executable")
+            .clicked()
+        {
+            if let Some(p) = &exe_path {
+                match std::path::Path::new(p).parent().map(|d| d.to_path_buf()) {
+                    Some(d) => {
+                        if let Err(e) = util::open_path(&d) {
+                            self.error_popup =
+                                Some(format!("Could not open the exe folder: {e}"));
+                        }
+                    }
+                    None => self.error_popup = Some("No exe folder to open".to_string()),
+                }
+            }
+            ui.close_menu();
+        }
+        if ui
+            .button("Set exe…")
+            .on_hover_text("Pick the game executable file (stored as a full path)")
+            .clicked()
+        {
+            if let Some(p) = pick_exe_file("Select the game executable") {
+                self.set_manual_exe(key, &p.to_string_lossy());
+            }
+            ui.close_menu();
+        }
+        if ui
+            .add_enabled(exe_path.is_some(), egui::Button::new("Copy exe path"))
+            .on_hover_text("Copy the game executable path to the clipboard")
+            .clicked()
+        {
+            if let Some(p) = &exe_path {
+                ui.ctx().copy_text(p.clone());
+            }
             ui.close_menu();
         }
         ui.separator();
