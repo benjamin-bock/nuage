@@ -554,6 +554,91 @@ pub fn build_game_map_real(cfg: &Config) -> HashMap<String, String> {
     build_game_map(cfg, &|p| steam_install_exes(p, &default_exe_listdir), &index)
 }
 
+// ------------------------------------------- detected-exe suggestion (GUI)
+
+/// `FolderEntry.extra` key holding the auto-detected executable of a launch
+/// for a folder with no manual game_exe. Persisted so the GUI proposal
+/// survives restarts; unknown keys are preserved by serde(flatten).
+pub const DETECTED_EXE_KEY: &str = "detected_game_exe";
+/// `FolderEntry.extra` key recording that the user ignored the suggestion
+/// for a given executable (don't propose that exact exe again).
+pub const DECLINED_EXE_KEY: &str = "game_exe_declined";
+
+/// The persisted auto-detected executable suggested for this folder,
+/// if any and while no manual game_exe is set.
+pub fn detected_suggestion(f: &FolderEntry) -> Option<String> {
+    if f.game_exe.is_some() {
+        return None;
+    }
+    f.extra
+        .get(DETECTED_EXE_KEY)?
+        .as_str()
+        .map(|s| s.to_string())
+}
+
+/// Should a launch detection of `exe` for this folder raise a GUI proposal?
+/// No when a manual exe is set or this exact exe was already declined.
+pub fn should_suggest_exe(f: &FolderEntry, exe: &str) -> bool {
+    if f.game_exe.is_some() {
+        return false;
+    }
+    let declined = f.extra.get(DECLINED_EXE_KEY).and_then(|v| v.as_str());
+    declined != Some(exe)
+}
+
+/// Invert an exe -> key game map into key -> exe (first exe wins), for
+/// display in the main window's Executable column.
+pub fn invert_game_map(map: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut inv = HashMap::new();
+    for (exe, key) in map {
+        inv.entry(key.clone()).or_insert_with(|| exe.clone());
+    }
+    inv
+}
+
+/// Main-table Executable column: (text, weak, hover). Priority:
+/// manual game_exe > persisted detected suggestion > running now >
+/// auto-detected candidate > nothing matched yet.
+pub fn exe_cell(
+    f: &FolderEntry,
+    running: Option<&str>,
+    auto: Option<&str>,
+) -> (String, bool, &'static str) {
+    if let Some(m) = &f.game_exe {
+        return (
+            m.list().join(", "),
+            false,
+            "Manual game executable — edit via Edit → Game exe…",
+        );
+    }
+    if let Some(d) = detected_suggestion(f) {
+        return (
+            format!("{d} (detected)"),
+            false,
+            "Detected at the last launch — save it from the proposal dialog or Edit → Game exe…",
+        );
+    }
+    if let Some(r) = running {
+        return (
+            format!("{r} (running)"),
+            false,
+            "Auto-detected: this executable is running right now",
+        );
+    }
+    if let Some(a) = auto {
+        return (
+            format!("{a} (auto)"),
+            false,
+            "Auto-detected candidate (game roots, Steam installs, folder name)",
+        );
+    }
+    (
+        "—".to_string(),
+        true,
+        "No executable matched yet — launch the game once and Nuage will propose to save it",
+    )
+}
+
 // ------------------------------------------------- process list + parsers
 
 /// Minimal CSV row parser (quoted fields, "" escape, CRLF/LF rows) —
@@ -889,6 +974,81 @@ mod tests {
         assert_eq!(norm_exe("\"quoted.exe\""), "quoted");
         assert_eq!(norm_exe("unins000.exe"), "unins000");
         assert_eq!(norm_exe("hollow_knight.exe"), "hollowknight");
+    }
+
+    fn folder_with_extra(key: &str, k: &str, v: &str) -> FolderEntry {
+        let mut f = FolderEntry {
+            key: key.to_string(),
+            path: "p".to_string(),
+            resynced: true,
+            ..Default::default()
+        };
+        f.extra
+            .insert(k.to_string(), serde_json::Value::String(v.to_string()));
+        f
+    }
+
+    #[test]
+    fn exe_cell_priority_manual_beats_all() {
+        let mut f = FolderEntry {
+            key: "k".to_string(),
+            path: "p".to_string(),
+            resynced: true,
+            ..Default::default()
+        };
+        // nothing matched -> weak dash
+        let (t, weak, _) = exe_cell(&f, None, None);
+        assert_eq!(t, "—");
+        assert!(weak);
+        // auto candidate
+        let (t, weak, _) = exe_cell(&f, None, Some("terraria"));
+        assert_eq!(t, "terraria (auto)");
+        assert!(!weak);
+        // running beats auto
+        let (t, _, _) = exe_cell(&f, Some("terraria"), Some("other"));
+        assert_eq!(t, "terraria (running)");
+        // persisted detected suggestion beats running
+        f = folder_with_extra("k", DETECTED_EXE_KEY, "terraria");
+        let (t, _, _) = exe_cell(&f, Some("terraria"), None);
+        assert_eq!(t, "terraria (detected)");
+        // manual beats everything
+        f.game_exe = Some(crate::config::GameExe::One("Terraria.exe".to_string()));
+        let (t, _, _) = exe_cell(&f, Some("terraria"), Some("x"));
+        assert_eq!(t, "Terraria.exe");
+        // ...and the suggestion is considered consumed
+        assert_eq!(detected_suggestion(&f), None);
+    }
+
+    #[test]
+    fn should_suggest_exe_respects_manual_and_declined() {
+        let mut f = FolderEntry::default();
+        assert!(should_suggest_exe(&f, "calc"));
+        f = folder_with_extra("k", DECLINED_EXE_KEY, "calc");
+        assert!(!should_suggest_exe(&f, "calc"));
+        assert!(should_suggest_exe(&f, "other"));
+        f.game_exe = Some(crate::config::GameExe::One("calc".to_string()));
+        assert!(!should_suggest_exe(&f, "other"));
+    }
+
+    #[test]
+    fn detected_suggestion_reads_extra() {
+        let f = folder_with_extra("k", DETECTED_EXE_KEY, "calc");
+        assert_eq!(detected_suggestion(&f).as_deref(), Some("calc"));
+        let plain = FolderEntry::default();
+        assert_eq!(detected_suggestion(&plain), None);
+    }
+
+    #[test]
+    fn invert_game_map_key_to_exe() {
+        let mut m = HashMap::new();
+        m.insert("a".to_string(), "k1".to_string());
+        m.insert("b".to_string(), "k1".to_string());
+        m.insert("c".to_string(), "k2".to_string());
+        let inv = invert_game_map(&m);
+        assert_eq!(inv.len(), 2);
+        assert_eq!(inv.get("k2").map(|s| s.as_str()), Some("c"));
+        let k1 = inv.get("k1").map(|s| s.as_str()).unwrap();
+        assert!(k1 == "a" || k1 == "b");
     }
 
     #[test]

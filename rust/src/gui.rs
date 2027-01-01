@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use serde_json::Value;
 
 use crate::config::{self, Config, FolderEntry};
 use crate::divergence::{self, Divergence};
@@ -184,6 +185,8 @@ pub(crate) enum UiMsg {
     UpdateReady(PathBuf, UpdateInfo),
     ScanResults(Vec<(PathBuf, PathBuf)>),
     Conflicts(HashMap<String, Divergence>),
+    GameExeDetected(String, String), // key, exe — auto-detected launch, no manual exe
+    GameMap(HashMap<String, String>), // key -> auto exe (Executable column cache)
     Refresh,
 }
 
@@ -370,6 +373,11 @@ pub(crate) struct GuiApp {
     pub conflicts: Option<HashMap<String, Divergence>>,
     pub conflict_key: String,
     pub error_popup: Option<String>,
+    // Executable column + detected-exe proposal
+    pub exe_map: HashMap<String, String>,
+    pub exe_map_at: Option<Instant>,
+    pub exe_map_running: bool,
+    pub exe_suggest_snoozed: bool,
     // lifecycle
     pub started: Instant,
     pub done_sync_start: bool,
@@ -416,6 +424,10 @@ impl GuiApp {
             conflicts: None,
             conflict_key: String::new(),
             error_popup: None,
+            exe_map: HashMap::new(),
+            exe_map_at: None,
+            exe_map_running: false,
+            exe_suggest_snoozed: false,
             started: Instant::now(),
             done_sync_start: false,
             done_watch_start: false,
@@ -474,6 +486,7 @@ impl GuiApp {
             && self.update_ready.is_none()
             && self.conflicts.is_none()
             && self.error_popup.is_none()
+            && (self.exe_suggest_snoozed || self.pending_exe_suggestion().is_none())
     }
 
     // -------------------------------------------------- update loop ----
@@ -494,6 +507,12 @@ impl GuiApp {
                 }
                 UiMsg::ScanResults(found) => self.on_scan_results(found),
                 UiMsg::Conflicts(divs) => self.on_conflicts(divs),
+                UiMsg::GameExeDetected(key, exe) => self.on_game_exe_detected(&key, &exe),
+                UiMsg::GameMap(map) => {
+                    self.exe_map = map;
+                    self.exe_map_at = Some(Instant::now());
+                    self.exe_map_running = false;
+                }
                 UiMsg::Refresh => {
                     self.cfg = config::load_config();
                     self.update_tray_tooltip();
@@ -551,6 +570,22 @@ impl GuiApp {
                 self.pending_quit_at = None;
                 self.quitting = true;
             }
+        }
+        // Refresh the auto-detected executable map for the table's
+        // Executable column (~every 10 s; the root scan itself is cached
+        // 300 s globally, so this stays cheap).
+        let map_due = self
+            .exe_map_at
+            .map(|t| t.elapsed() >= Duration::from_secs(10))
+            .unwrap_or(true);
+        if map_due && !self.exe_map_running && !self.cfg.folders.is_empty() {
+            self.exe_map_running = true;
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let cfg = config::load_config();
+                let inv = games::invert_game_map(&games::build_game_map_real(&cfg));
+                let _ = tx.send(UiMsg::GameMap(inv));
+            });
         }
     }
 
@@ -1019,13 +1054,23 @@ impl GuiApp {
                 ));
             });
         let hooks = watcher::game_session_hooks(self.watcher.clone(), Some(toast_fn), log_fn);
+        // Wrap on_start: when the launch was auto-detected (no manual exe),
+        // notify the UI so it can propose saving the detected executable.
+        let inner_start = hooks.on_start;
+        let sug_tx = self.tx.clone();
+        let on_start = Box::new(move |key: &str, folder: &FolderEntry, exe: &str| {
+            if folder.game_exe.is_none() {
+                let _ = sug_tx.send(UiMsg::GameExeDetected(key.to_string(), exe.to_string()));
+            }
+            inner_start(key, folder, exe);
+        }) as Box<dyn Fn(&str, &FolderEntry, &str) + Send>;
         let gw_tx = self.tx.clone();
         let gw = games::GameWatcher::start(
             self.game_state.clone(),
             Box::new(move |m: &str| {
                 let _ = gw_tx.send(UiMsg::Log(m.to_string(), LogTag::Normal));
             }),
-            hooks.on_start,
+            on_start,
             hooks.on_stop,
             Box::new(config::load_config),
             Box::new(games::running_processes),
@@ -1283,6 +1328,92 @@ impl GuiApp {
         }
     }
 
+    /// A game launch was auto-detected for a folder with no manual exe:
+    /// persist the suggestion (survives restarts) so the GUI can propose
+    /// saving it. Runs on the UI thread (message from the game watcher).
+    pub(crate) fn on_game_exe_detected(&mut self, key: &str, exe: &str) {
+        let mut cfg = config::load_config();
+        let Some(f) = cfg.folders.iter_mut().find(|f| f.key == key) else {
+            return;
+        };
+        if !games::should_suggest_exe(f, exe) {
+            return;
+        }
+        if games::detected_suggestion(f).as_deref() == Some(exe) {
+            return; // already persisted
+        }
+        f.extra.insert(
+            games::DETECTED_EXE_KEY.to_string(),
+            Value::String(exe.to_string()),
+        );
+        if let Err(e) = config::save_config(&cfg) {
+            self.error_popup = Some(format!("Could not save config: {e}"));
+            return;
+        }
+        self.cfg = config::load_config();
+        self.push_log(
+            &format!("Executable detected for [{key}]: {exe} — proposal shown (or Edit → Game exe…)."),
+            LogTag::Normal,
+        );
+    }
+
+    /// First folder with a pending detected-exe suggestion (drives the
+    /// proposal dialog and the Executable column).
+    pub(crate) fn pending_exe_suggestion(&self) -> Option<(String, String)> {
+        self.cfg.folders.iter().find_map(|f| {
+            if f.path.is_empty() {
+                return None;
+            }
+            games::detected_suggestion(f).map(|exe| (f.key.clone(), exe))
+        })
+    }
+
+    /// Proposal accepted: save the detected exe as the folder's manual
+    /// game_exe (detection keeps working either way) and clear the suggestion.
+    pub(crate) fn exe_suggestion_use(&mut self, key: &str, exe: &str) {
+        let mut cfg = config::load_config();
+        let log = worker_log(&self.tx);
+        let ctx = folders::real_ctx(&log);
+        match folders::set_game_exe(key, &[exe.to_string()], &mut cfg, &ctx) {
+            Ok(()) => {
+                let mut cfg2 = config::load_config();
+                if let Some(f) = cfg2.folders.iter_mut().find(|f| f.key == key) {
+                    f.extra.remove(games::DETECTED_EXE_KEY);
+                    f.extra.remove(games::DECLINED_EXE_KEY);
+                    let _ = config::save_config(&cfg2);
+                }
+                self.cfg = config::load_config();
+                self.push_log(
+                    &format!("Game executable saved for [{key}]: {exe}"),
+                    LogTag::Normal,
+                );
+            }
+            Err(e) => self.error_popup = Some(e),
+        }
+    }
+
+    /// Proposal ignored: drop the suggestion and remember the decline so
+    /// this exact exe is not proposed again.
+    pub(crate) fn exe_suggestion_ignore(&mut self, key: &str, exe: &str) {
+        let mut cfg = config::load_config();
+        if let Some(f) = cfg.folders.iter_mut().find(|f| f.key == key) {
+            f.extra.remove(games::DETECTED_EXE_KEY);
+            f.extra.insert(
+                games::DECLINED_EXE_KEY.to_string(),
+                Value::String(exe.to_string()),
+            );
+            if let Err(e) = config::save_config(&cfg) {
+                self.error_popup = Some(format!("Could not save config: {e}"));
+                return;
+            }
+        }
+        self.cfg = config::load_config();
+        self.push_log(
+            &format!("Executable suggestion ignored for [{key}]: {exe}"),
+            LogTag::Normal,
+        );
+    }
+
     // -------------------------------------------------- UI: chrome ----
 
     fn ui_menubar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1455,29 +1586,44 @@ impl GuiApp {
             .show(ui, |ui| {
                 egui::Grid::new("folders_grid")
                     .striped(true)
-                    .num_columns(3)
+                    .num_columns(4)
                     .show(ui, |ui| {
                         ui.strong("Key");
                         ui.strong("Path");
+                        ui.strong("Executable");
                         ui.strong("State");
                         ui.end_row();
+                        let running = self.game_state.active_map();
                         for f in folders.iter().filter(|f| !f.path.is_empty()) {
                             let sel = selected.as_deref() == Some(f.key.as_str());
                             let state = if f.resynced { "synced" } else { "resync" };
+                            let (exe_text, exe_weak, exe_hover) = games::exe_cell(
+                                f,
+                                running.get(f.key.as_str()).map(|s| s.as_str()),
+                                self.exe_map.get(f.key.as_str()).map(|s| s.as_str()),
+                            );
                             // Ellipsize long keys/paths so the State column
                             // stays visible; full text on hover.
                             let r1 = ui
                                 .selectable_label(sel, ellipsize(&f.key, 30))
                                 .on_hover_text(&f.key);
                             let r2 = ui
-                                .selectable_label(sel, ellipsize(&f.path, 72))
+                                .selectable_label(sel, ellipsize(&f.path, 56))
                                 .on_hover_text(&f.path);
-                            let r3 = ui.selectable_label(sel, state);
-                            if r1.clicked() || r2.clicked() || r3.clicked() {
+                            let exe_label = if exe_weak {
+                                egui::RichText::new(&exe_text).weak()
+                            } else {
+                                egui::RichText::new(&exe_text)
+                            };
+                            let r3 = ui
+                                .selectable_label(sel, exe_label)
+                                .on_hover_text(exe_hover);
+                            let r4 = ui.selectable_label(sel, state);
+                            if r1.clicked() || r2.clicked() || r3.clicked() || r4.clicked() {
                                 clicked_key = Some(f.key.clone());
                             }
                             // right-click anywhere on the row opens the same menu
-                            for r in [&r1, &r2, &r3] {
+                            for r in [&r1, &r2, &r3, &r4] {
                                 r.context_menu(|ui| {
                                     self.folder_context_menu(ui, &f.key, &f.path)
                                 });
